@@ -44,6 +44,18 @@ type CajaActivaInfo = {
   abiertoPor: string;
 };
 
+type ResumenCierreTurno = {
+  montoInicial: number;
+  efectivoCobrado: number;
+  qrCobrado: number;
+  egresos: number;
+  efectivoEnCaja: number;
+  totalQr: number;
+  churrasqueriaBs: number;
+  hamburgueseriaBs: number;
+  bebidasCompartidasBs: number;
+};
+
 const COOLDOWN_MS = 3 * 60 * 1000;
 
 const estilos = `
@@ -87,8 +99,11 @@ export default function AdminPage() {
   const [cargando, setCargando] = useState(true);
   const [cajaAbierta, setCajaAbierta] = useState<CajaActivaInfo | null>(null);
   const [montoInicialInput, setMontoInicialInput] = useState("");
-  const [efectivoCierreInput, setEfectivoCierreInput] = useState("");
   const [mostrandoCierreModal, setMostrandoCierreModal] = useState(false);
+  const [cargandoResumenCierre, setCargandoResumenCierre] = useState(false);
+  const [resumenCierre, setResumenCierre] = useState<ResumenCierreTurno | null>(
+    null,
+  );
   const [procesandoCaja, setProcesandoCaja] = useState(false);
   const [bloqueadoHastaMs, setBloqueadoHastaMs] = useState<number>(0);
   const [ahoraMs, setAhoraMs] = useState<number>(0);
@@ -169,6 +184,104 @@ export default function AdminPage() {
     if (!bloqueadoHastaMs || !ahoraMs) return 0;
     return Math.max(0, Math.ceil((bloqueadoHastaMs - ahoraMs) / 1000));
   }, [bloqueadoHastaMs, ahoraMs]);
+
+  const calcularResumenTurno = useCallback(
+    async (caja: CajaActivaInfo): Promise<ResumenCierreTurno> => {
+      const supabase = createClient();
+      const desdeTurno = caja.abiertoEn || new Date().toISOString();
+
+      const [
+        { data: cobrosTurno },
+        { data: egresosTurno },
+        { data: pedidosTurno },
+      ] = await Promise.all([
+        supabase
+          .from("cobros")
+          .select("id, pedido_id, metodo, monto")
+          .gte("created_at", desdeTurno),
+        supabase
+          .from("egresos_caja")
+          .select("monto")
+          .gte("created_at", desdeTurno),
+        supabase.from("pedidos").select("id").gte("created_at", desdeTurno),
+      ]);
+
+      const efectivoCobrado = (cobrosTurno ?? [])
+        .filter((c) => String(c.metodo || "").toLowerCase() === "efectivo")
+        .reduce((acc, c) => acc + Number(c.monto || 0), 0);
+
+      const qrCobrado = (cobrosTurno ?? [])
+        .filter((c) => String(c.metodo || "").toLowerCase() === "qr")
+        .reduce((acc, c) => acc + Number(c.monto || 0), 0);
+
+      const egresos = (egresosTurno ?? []).reduce(
+        (acc, eg) => acc + Number(eg.monto || 0),
+        0,
+      );
+
+      const efectivoEnCaja = Number(
+        (caja.montoInicial + efectivoCobrado - egresos).toFixed(2),
+      );
+
+      let churrasqueriaBs = 0;
+      let hamburgueseriaBs = 0;
+      let bebidasCompartidasBs = 0;
+
+      const pedidoIds = Array.from(
+        new Set(
+          [
+            ...(pedidosTurno ?? []).map((p) => String(p.id)),
+            ...(cobrosTurno ?? [])
+              .map((c) => (c.pedido_id ? String(c.pedido_id) : ""))
+              .filter(Boolean),
+          ].filter(Boolean),
+        ),
+      );
+
+      if (pedidoIds.length > 0) {
+        const { data: detalles } = await supabase
+          .from("detalle_pedidos")
+          .select("pedido_id, nombre_item, linea_negocio, subtotal")
+          .in("pedido_id", pedidoIds);
+
+        (detalles ?? []).forEach((d) => {
+          const clase = clasificarItem(
+            d.linea_negocio ? String(d.linea_negocio) : null,
+            String(d.nombre_item || ""),
+          );
+          const sub = Number(d.subtotal || 0);
+          if (clase === "churrasqueria") churrasqueriaBs += sub;
+          else if (clase === "hamburgueseria") hamburgueseriaBs += sub;
+          else bebidasCompartidasBs += sub;
+        });
+      }
+
+      return {
+        montoInicial: Number(caja.montoInicial.toFixed(2)),
+        efectivoCobrado: Number(efectivoCobrado.toFixed(2)),
+        qrCobrado: Number(qrCobrado.toFixed(2)),
+        egresos: Number(egresos.toFixed(2)),
+        efectivoEnCaja,
+        totalQr: Number(qrCobrado.toFixed(2)),
+        churrasqueriaBs: Number(churrasqueriaBs.toFixed(2)),
+        hamburgueseriaBs: Number(hamburgueseriaBs.toFixed(2)),
+        bebidasCompartidasBs: Number(bebidasCompartidasBs.toFixed(2)),
+      };
+    },
+    [],
+  );
+
+  async function abrirModalCierreConDetalle() {
+    if (!cajaAbierta || botonCerrarDeshabilitado) return;
+    setMostrandoCierreModal(true);
+    setCargandoResumenCierre(true);
+    try {
+      const res = await calcularResumenTurno(cajaAbierta);
+      setResumenCierre(res);
+    } finally {
+      setCargandoResumenCierre(false);
+    }
+  }
 
   const cargarDashboardReal = useCallback(async () => {
     const supabase = createClient();
@@ -397,6 +510,7 @@ export default function AdminPage() {
   useEffect(() => {
     void cargarDashboardReal();
   }, [cargarDashboardReal]);
+
   async function handleAbrirCaja() {
     if (segundosRestantesBloqueo > 0) return;
 
@@ -405,7 +519,7 @@ export default function AdminPage() {
       setAvisoCaja({
         tipo: "error",
         texto:
-          "Escribe primero el monto inicial con el que abres la caja (puedes poner 0 si inicia vacía).",
+          "Escribe primero el monto en caja al abrir (ej. 50 para cambio o 0 si inicia vacía).",
       });
       return;
     }
@@ -456,7 +570,7 @@ export default function AdminPage() {
       setBloqueadoHastaMs(Date.now() + COOLDOWN_MS);
       setAvisoCaja({
         tipo: "ok",
-        texto: `Caja abierta con ${bs(montoNum)}. Ya pueden ingresar cajera y meseros.`,
+        texto: `Caja abierta con fondo inicial de ${bs(montoNum)} en caja.`,
       });
       await cargarDashboardReal();
     } catch (e) {
@@ -469,27 +583,8 @@ export default function AdminPage() {
     }
   }
 
-  async function handleConfirmarCierreCaja(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleConfirmarCierreCaja() {
     if (!cajaAbierta || segundosRestantesBloqueo > 0) return;
-
-    const textoContado = efectivoCierreInput.trim();
-    if (textoContado === "") {
-      setAvisoCaja({
-        tipo: "error",
-        texto: "Ingresa el efectivo contado en caja antes de cerrar.",
-      });
-      return;
-    }
-
-    const contado = Number(textoContado);
-    if (Number.isNaN(contado) || contado < 0) {
-      setAvisoCaja({
-        tipo: "error",
-        texto: "Ingresa un monto contado válido (0 o mayor).",
-      });
-      return;
-    }
 
     setProcesandoCaja(true);
     setAvisoCaja(null);
@@ -500,35 +595,10 @@ export default function AdminPage() {
         data: { user },
       } = await supabase.auth.getUser();
 
-      const desdeTurno = cajaAbierta.abiertoEn || new Date().toISOString();
-
-      const [{ data: cobrosEfData }, { data: egresosData }] = await Promise.all(
-        [
-          supabase
-            .from("cobros")
-            .select("monto")
-            .eq("metodo", "efectivo")
-            .gte("created_at", desdeTurno),
-          supabase
-            .from("egresos_caja")
-            .select("monto")
-            .gte("created_at", desdeTurno),
-        ],
+      const datos = resumenCierre ?? (await calcularResumenTurno(cajaAbierta));
+      const totalVentasTurno = Number(
+        (datos.efectivoCobrado + datos.qrCobrado).toFixed(2),
       );
-
-      const efectivoCobrado = (cobrosEfData ?? []).reduce(
-        (acc, c) => acc + Number(c.monto || 0),
-        0,
-      );
-      const totalEgresos = (egresosData ?? []).reduce(
-        (acc, eg) => acc + Number(eg.monto || 0),
-        0,
-      );
-
-      const efectivoEsperado = Number(
-        (cajaAbierta.montoInicial + efectivoCobrado - totalEgresos).toFixed(2),
-      );
-      const diferencia = Number((contado - efectivoEsperado).toFixed(2));
 
       const { error } = await supabase
         .from("cierres_caja")
@@ -536,10 +606,11 @@ export default function AdminPage() {
           estado: "cerrado",
           cerrado_en: new Date().toISOString(),
           cerrado_por: user?.id ?? null,
-          total_egresos: totalEgresos,
-          efectivo_esperado: efectivoEsperado,
-          efectivo_contado: contado,
-          diferencia,
+          total_ventas: totalVentasTurno,
+          total_egresos: datos.egresos,
+          efectivo_esperado: datos.efectivoEnCaja,
+          efectivo_contado: datos.efectivoEnCaja,
+          diferencia: 0,
         })
         .eq("id", cajaAbierta.id);
 
@@ -547,11 +618,11 @@ export default function AdminPage() {
 
       setCajaAbierta(null);
       setMostrandoCierreModal(false);
-      setEfectivoCierreInput("");
+      setResumenCierre(null);
       setBloqueadoHastaMs(Date.now() + COOLDOWN_MS);
       setAvisoCaja({
         tipo: "ok",
-        texto: `Caja cerrada. Esperado: Bs ${efectivoEsperado.toFixed(2)} · Contado: Bs ${contado.toFixed(2)} · Dif.: Bs ${diferencia.toFixed(2)}.`,
+        texto: `Caja cerrada · Efectivo en caja: ${bs(datos.efectivoEnCaja)} · QR: ${bs(datos.totalQr)} · Churrasquería: ${bs(datos.churrasqueriaBs)} · Hamburguesería: ${bs(datos.hamburgueseriaBs)}.`,
       });
       await cargarDashboardReal();
     } catch (err) {
@@ -591,7 +662,6 @@ export default function AdminPage() {
     <main className="relative min-h-screen bg-stone-950 text-stone-100">
       <style dangerouslySetInnerHTML={{ __html: estilos }} />
 
-      {/* Resplandor sutil superior */}
       <div
         aria-hidden
         className="pointer-events-none absolute inset-x-0 top-0 h-80"
@@ -602,7 +672,6 @@ export default function AdminPage() {
       />
 
       <div className="relative mx-auto max-w-5xl space-y-6 p-4 sm:p-6 md:p-8">
-        {/* Marca + acciones + botón único de Abrir / Cerrar caja */}
         <header className="aparece flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div className="flex flex-wrap gap-3">
             <Link
@@ -619,12 +688,11 @@ export default function AdminPage() {
             </Link>
           </div>
 
-          {/* Control de apertura / cierre de caja del admin */}
           <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-white/10 bg-stone-900/90 p-2.5">
             {!cajaAbierta ? (
               <>
                 <label className="flex items-center gap-2 px-2 text-xs text-stone-300">
-                  <span>Monto inicial (Bs):</span>
+                  <span>Monto en caja (Bs):</span>
                   <input
                     type="number"
                     min="0"
@@ -632,7 +700,7 @@ export default function AdminPage() {
                     required
                     value={montoInicialInput}
                     onChange={(e) => setMontoInicialInput(e.target.value)}
-                    placeholder="Ej. 100.00"
+                    placeholder="Ej. 50.00"
                     className="w-28 rounded-xl border border-white/15 bg-stone-950 px-2.5 py-1.5 text-sm font-bold text-white placeholder:font-normal placeholder:text-stone-500"
                   />
                 </label>
@@ -656,13 +724,13 @@ export default function AdminPage() {
                     🟢 Caja abierta
                   </span>
                   <span className="ml-2 text-stone-400">
-                    Inicial: {bs(cajaAbierta.montoInicial)}
+                    En caja inicial: {bs(cajaAbierta.montoInicial)}
                   </span>
                 </div>
                 <button
                   type="button"
                   disabled={botonCerrarDeshabilitado}
-                  onClick={() => setMostrandoCierreModal(true)}
+                  onClick={() => void abrirModalCierreConDetalle()}
                   className="rounded-xl bg-rose-500 px-4 py-2 text-xs font-black text-white transition hover:bg-rose-400 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   {procesandoCaja
@@ -688,45 +756,107 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* Modal rápido para cerrar caja con efectivo contado */}
+        {/* Modal compacto y detallado al cerrar caja */}
         {mostrandoCierreModal && cajaAbierta && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-            <form
-              onSubmit={(e) => void handleConfirmarCierreCaja(e)}
-              className="w-full max-w-md space-y-4 rounded-3xl border border-white/10 bg-stone-900 p-6"
-            >
-              <h3 className="text-lg font-black text-white">Cerrar caja</h3>
-              <p className="text-xs text-stone-400">
-                Monto inicial de apertura: {bs(cajaAbierta.montoInicial)}.
-                Ingresa el efectivo contado para cerrar el turno.
-              </p>
-              <input
-                type="number"
-                min="0"
-                step="0.5"
-                required
-                value={efectivoCierreInput}
-                onChange={(e) => setEfectivoCierreInput(e.target.value)}
-                placeholder="Ej. 450.00"
-                className="w-full rounded-xl border border-white/15 bg-stone-950 px-3.5 py-2.5 text-sm font-bold text-white placeholder:font-normal placeholder:text-stone-500"
-              />
+            <div className="w-full max-w-md space-y-4 rounded-3xl border border-white/10 bg-stone-900 p-6 shadow-2xl">
+              <div>
+                <h3 className="text-lg font-black text-white">Cerrar caja</h3>
+                <p className="mt-0.5 text-xs text-stone-400">
+                  Resumen real del turno antes de cerrar:
+                </p>
+              </div>
+
+              {cargandoResumenCierre || !resumenCierre ? (
+                <div className="h-36 animate-pulse rounded-2xl bg-stone-950" />
+              ) : (
+                <div className="space-y-3 rounded-2xl border border-white/[0.08] bg-stone-950 p-4 text-xs">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="rounded-xl border border-emerald-400/25 bg-emerald-500/10 p-3">
+                      <p className="text-[11px] font-bold text-emerald-300">
+                        💵 En caja (Efectivo)
+                      </p>
+                      <p className="mt-1 text-base font-black tabular-nums text-white">
+                        {bs(resumenCierre.efectivoEnCaja)}
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-stone-400">
+                        Ini. {bs(resumenCierre.montoInicial)} + Cob.{" "}
+                        {bs(resumenCierre.efectivoCobrado)} − Egr.{" "}
+                        {bs(resumenCierre.egresos)}
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl border border-sky-400/25 bg-sky-500/10 p-3">
+                      <p className="text-[11px] font-bold text-sky-300">
+                        📱 En QR
+                      </p>
+                      <p className="mt-1 text-base font-black tabular-nums text-white">
+                        {bs(resumenCierre.totalQr)}
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-stone-400">
+                        Cobros por QR del turno
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between rounded-xl border border-amber-400/30 bg-amber-400/10 px-3.5 py-2.5">
+                    <span className="text-xs font-extrabold text-amber-200">
+                      💰 Total general (Efectivo en caja + QR)
+                    </span>
+                    <span className="text-base font-black tabular-nums text-amber-300">
+                      {bs(resumenCierre.efectivoEnCaja + resumenCierre.totalQr)}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5 border-t border-white/[0.07] pt-3">
+                    <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
+                      Detalle de los dos restaurantes
+                    </p>
+                    <div className="flex items-center justify-between text-stone-200">
+                      <span>🔥 Churrasquería</span>
+                      <span className="font-black tabular-nums text-amber-300">
+                        {bs(resumenCierre.churrasqueriaBs)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-stone-200">
+                      <span>🍔 Hamburguesería</span>
+                      <span className="font-black tabular-nums text-orange-300">
+                        {bs(resumenCierre.hamburgueseriaBs)}
+                      </span>
+                    </div>
+                    {resumenCierre.bebidasCompartidasBs > 0 && (
+                      <div className="flex items-center justify-between text-stone-400">
+                        <span>🥤 Bebidas / Compartido</span>
+                        <span className="font-bold tabular-nums text-emerald-300">
+                          {bs(resumenCierre.bebidasCompartidasBs)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => setMostrandoCierreModal(false)}
+                  onClick={() => {
+                    setMostrandoCierreModal(false);
+                    setResumenCierre(null);
+                  }}
                   className="flex-1 rounded-xl border border-white/15 bg-stone-950 py-2.5 text-xs font-bold text-stone-300"
                 >
                   Cancelar
                 </button>
                 <button
-                  type="submit"
-                  disabled={procesandoCaja || efectivoCierreInput.trim() === ""}
+                  type="button"
+                  disabled={procesandoCaja || cargandoResumenCierre}
+                  onClick={() => void handleConfirmarCierreCaja()}
                   className="flex-1 rounded-xl bg-rose-500 py-2.5 text-xs font-black text-white hover:bg-rose-400 disabled:opacity-45"
                 >
                   {procesandoCaja ? "Cerrando..." : "Confirmar cierre"}
                 </button>
               </div>
-            </form>
+            </div>
           </div>
         )}
 
