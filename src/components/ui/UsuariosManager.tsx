@@ -4,9 +4,9 @@ import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import {
+  cambiarEstadoUsuarioPersonal,
   crearUsuarioPersonal,
   editarUsuarioPersonal,
-  eliminarUsuarioPersonal,
 } from "@/actions/auth.actions";
 
 export type UsuarioPerfil = {
@@ -53,6 +53,9 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
   const [lista, setLista] = useState<UsuarioPerfil[]>(usuarios);
   const [filtroRol, setFiltroRol] = useState<
     "todos" | "mesero" | "cajera" | "admin"
+  >("todos");
+  const [filtroEstado, setFiltroEstado] = useState<
+    "todos" | "activos" | "inactivos"
   >("todos");
 
   // Estado para crear
@@ -234,39 +237,48 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
     });
   }
 
-  function handleEliminar(
-    id: string,
-    nombreUsuario: string,
-    userHandle: string,
-  ) {
+  function handleToggleEstado(u: UsuarioPerfil) {
     setMensaje(null);
+    const nuevoEstado = !u.activo;
     const ok = window.confirm(
-      `¿Seguro que deseas eliminar las credenciales de ${nombreUsuario} (@${userHandle})? Ya no podrá entrar al sistema.`,
+      nuevoEstado
+        ? `¿Reactivar las credenciales de ${u.nombre} (@${u.username}) para que vuelva a ingresar?`
+        : `¿Desactivar las credenciales de ${u.nombre} (@${u.username})? Ya no podrá entrar al sistema, pero se conservará todo su historial.`,
     );
     if (!ok) return;
 
     startTransition(async () => {
-      const res = await eliminarUsuarioPersonal(id);
+      const res = await cambiarEstadoUsuarioPersonal(u.id, nuevoEstado);
       if (res?.error) {
         setMensaje({ tipo: "error", texto: res.error });
         return;
       }
-      if (editando?.id === id) {
-        setEditando(null);
+      if (editando?.id === u.id) {
+        setEditActivo(nuevoEstado);
       }
-      setLista((prev) => prev.filter((item) => item.id !== id));
+      setLista((prev) =>
+        prev.map((item) =>
+          item.id === u.id ? { ...item, activo: nuevoEstado } : item,
+        ),
+      );
       setMensaje({
         tipo: "ok",
-        texto: `Credenciales de @${userHandle} eliminadas.`,
+        texto: nuevoEstado
+          ? `Credenciales de @${u.username} reactivadas.`
+          : `Credenciales de @${u.username} desactivadas (historial conservado).`,
       });
       router.refresh();
     });
   }
 
-  const usuariosFiltrados =
-    filtroRol === "todos"
-      ? lista
-      : lista.filter((item) => item.rol === filtroRol);
+  const usuariosFiltrados = lista.filter((item) => {
+    const pasaRol = filtroRol === "todos" || item.rol === filtroRol;
+    const pasaEstado =
+      filtroEstado === "todos" ||
+      (filtroEstado === "activos" && item.activo) ||
+      (filtroEstado === "inactivos" && !item.activo);
+    return pasaRol && pasaEstado;
+  });
 
   const ocupado = isPending || subiendoFoto;
 
@@ -328,8 +340,8 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
                   ✏️ Editar · @{editando.username}
                 </h3>
                 <p className="mt-0.5 text-xs text-stone-400">
-                  Actualiza foto, datos, rol o asigna una contraseña nueva por
-                  seguridad.
+                  Actualiza foto, datos, rol, estado o asigna una contraseña
+                  nueva por seguridad.
                 </p>
               </div>
               <button
@@ -406,7 +418,7 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
               <div className="flex items-end">
                 <label className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border border-white/10 bg-stone-950 px-3.5 py-3 text-base sm:py-2.5 sm:text-sm">
                   <span className="font-medium text-stone-200">
-                    Cuenta activa
+                    Credencial activa
                   </span>
                   <input
                     type="checkbox"
@@ -552,7 +564,7 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
           </button>
         </form>
 
-        {/* Lista de usuarios con foto, filtro por rol, editar y eliminar */}
+        {/* Lista de usuarios con foto, filtro por rol/estado, editar y activar/desactivar */}
         <div
           className={`${cardCls} order-1 overflow-hidden lg:order-2 lg:col-span-8`}
         >
@@ -563,11 +575,11 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
               </h2>
               <p className="text-xs text-stone-400">
                 {usuariosFiltrados.length} de {lista.length} cuenta(s) · Edita
-                datos, cambia claves o elimina accesos
+                datos, cambia claves o desactiva/reactiva accesos
               </p>
             </div>
 
-            {/* Filtros: se deslizan de lado en celular */}
+            {/* Filtros por rol: se deslizan de lado en celular */}
             <div className="-mx-4 flex items-center gap-1.5 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 sm:pb-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {(
                 [
@@ -601,6 +613,30 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
                 ↻
               </button>
             </div>
+
+            {/* Filtro por estado de credencial */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { key: "todos", label: "Todos los estados" },
+                  { key: "activos", label: "● Activos" },
+                  { key: "inactivos", label: "○ Desactivados" },
+                ] as const
+              ).map((est) => (
+                <button
+                  key={est.key}
+                  type="button"
+                  onClick={() => setFiltroEstado(est.key)}
+                  className={`shrink-0 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-bold transition active:scale-95 ${
+                    filtroEstado === est.key
+                      ? "bg-emerald-400 text-stone-950"
+                      : "bg-white/5 text-stone-300 hover:bg-white/10"
+                  }`}
+                >
+                  {est.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {usuariosFiltrados.length === 0 ? (
@@ -615,7 +651,11 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
               {usuariosFiltrados.map((u) => (
                 <div
                   key={u.id}
-                  className="flex flex-col gap-3.5 px-4 py-4 transition hover:bg-white/[0.02] sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5"
+                  className={`flex flex-col gap-3.5 px-4 py-4 transition sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5 ${
+                    u.activo
+                      ? "hover:bg-white/[0.02]"
+                      : "bg-black/25 opacity-70"
+                  }`}
                 >
                   <div className="flex min-w-0 items-center gap-3.5">
                     <div className="grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-2xl border border-white/10 bg-stone-950 text-xl">
@@ -652,11 +692,15 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
                         >
                           {u.rol}
                         </span>
-                        {!u.activo && (
-                          <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[11px] font-bold text-rose-300">
-                            Inactivo
-                          </span>
-                        )}
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                            u.activo
+                              ? "border border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+                              : "border border-rose-500/30 bg-rose-500/15 text-rose-300"
+                          }`}
+                        >
+                          {u.activo ? "● Activo" : "○ Desactivado"}
+                        </span>
                       </div>
                       <p className="truncate font-mono text-xs text-stone-400">
                         @{u.username}
@@ -678,13 +722,15 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
                     {u.rol !== "admin" ? (
                       <button
                         type="button"
-                        onClick={() =>
-                          handleEliminar(u.id, u.nombre, u.username)
-                        }
+                        onClick={() => handleToggleEstado(u)}
                         disabled={ocupado}
-                        className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 text-xs font-bold text-rose-300 transition hover:bg-rose-500/20 active:scale-95 disabled:opacity-50 sm:py-1.5"
+                        className={`rounded-xl border px-3 py-2.5 text-xs font-bold transition active:scale-95 disabled:opacity-50 sm:py-1.5 ${
+                          u.activo
+                            ? "border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
+                            : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                        }`}
                       >
-                        🗑️ Eliminar
+                        {u.activo ? "🚫 Desactivar" : "✅ Reactivar"}
                       </button>
                     ) : (
                       <span className="grid place-items-center rounded-xl border border-dashed border-white/10 px-3 py-2.5 text-xs text-stone-500 sm:border-0 sm:py-1.5">

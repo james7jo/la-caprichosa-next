@@ -47,7 +47,8 @@ export default function UsuariosPage() {
           </h1>
           <p className="mt-1 text-sm sm:text-base text-stone-400">
             Crea usuarios con foto y contraseña para cajeras y meseros, edita
-            datos o claves, o elimina cuentas cuando alguien se retire.
+            datos o claves, o desactiva y reactiva cuentas sin perder su
+            historial.
           </p>
         </div>
 

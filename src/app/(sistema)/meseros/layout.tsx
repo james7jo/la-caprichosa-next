@@ -1,24 +1,187 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
-import { Suspense, useEffect, useState, type ReactNode } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import {
+  Suspense,
+  useEffect,
+  useState,
+  type ReactNode,
+  type SVGProps,
+} from "react";
 import { createClient } from "@/lib/supabase/client";
 
-const navMesero = [
-  { label: "Inicio", href: "/meseros", icon: "📊" },
-  { label: "Mesas", href: "/meseros/mesas", icon: "🪑" },
-  { label: "Llevar", href: "/meseros/mesas?tipo=llevar", icon: "🛍️" },
-  { label: "Rendición", href: "/meseros/mi-rendicion", icon: "💵" },
+/* ------------------------------------------------------------------ */
+/* Iconos (SVG en línea, mismo trazo en todo el sistema)               */
+/* ------------------------------------------------------------------ */
+
+type IconName =
+  | "inicio"
+  | "mesas"
+  | "llevar"
+  | "rendicion"
+  | "salir"
+  | "admin"
+  | "caja";
+
+const iconPaths: Record<IconName, ReactNode> = {
+  inicio: (
+    <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />
+  ),
+  mesas: (
+    <>
+      <rect x="3" y="5" width="18" height="5" rx="1.5" />
+      <path d="M6 10v9M18 10v9" />
+    </>
+  ),
+  llevar: (
+    <>
+      <path d="M5.5 8h13l.9 12H4.6z" />
+      <path d="M9 8a3 3 0 0 1 6 0" />
+    </>
+  ),
+  rendicion: (
+    <>
+      <rect x="5" y="4" width="14" height="17" rx="2" />
+      <path d="M9 4h6v3H9zM9 12h6M9 16h4" />
+    </>
+  ),
+  salir: (
+    <path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 8l-4 4 4 4M6 12h11" />
+  ),
+  admin: <path d="m3 8 4.5 4L12 5l4.5 7L21 8l-2 11H5z" />,
+  caja: (
+    <>
+      <rect x="4" y="10" width="16" height="10" rx="2" />
+      <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+    </>
+  ),
+};
+
+function Icon({
+  name,
+  className = "h-5 w-5",
+  ...props
+}: { name: IconName } & SVGProps<SVGSVGElement>) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+      {...props}
+    >
+      {iconPaths[name]}
+    </svg>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Navegación                                                          */
+/* ------------------------------------------------------------------ */
+
+const navMesero: { label: string; href: string; icon: IconName }[] = [
+  { label: "Inicio", href: "/meseros", icon: "inicio" },
+  { label: "Mesas", href: "/meseros/mesas", icon: "mesas" },
+  { label: "Llevar", href: "/meseros/mesas?tipo=llevar", icon: "llevar" },
+  { label: "Rendición", href: "/meseros/mi-rendicion", icon: "rendicion" },
 ];
+
+/* ------------------------------------------------------------------ */
+/* Confirmación de cierre de sesión                                    */
+/* ------------------------------------------------------------------ */
+
+function ConfirmarSalida({
+  abierto,
+  cargando,
+  onCancelar,
+  onConfirmar,
+}: {
+  abierto: boolean;
+  cargando: boolean;
+  onCancelar: () => void;
+  onConfirmar: () => void;
+}) {
+  useEffect(() => {
+    if (!abierto) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !cargando) onCancelar();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [abierto, cargando, onCancelar]);
+
+  if (!abierto) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="titulo-salir"
+    >
+      <button
+        type="button"
+        aria-label="Cerrar"
+        onClick={() => !cargando && onCancelar()}
+        className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+      />
+      <div className="relative w-full max-w-sm rounded-t-3xl border border-white/10 bg-stone-900 p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl sm:rounded-3xl">
+        <div className="mx-auto mb-4 grid h-12 w-12 place-items-center rounded-full bg-rose-500/10 text-rose-300">
+          <Icon name="salir" className="h-6 w-6" />
+        </div>
+        <h2
+          id="titulo-salir"
+          className="text-center text-lg font-bold text-white"
+        >
+          ¿Cerrar sesión?
+        </h2>
+        <p className="mt-1.5 text-center text-sm text-stone-400">
+          Dejarás de ver tus mesas y pedidos en este dispositivo.
+        </p>
+        <div className="mt-6 grid grid-cols-2 gap-3">
+          <button
+            type="button"
+            autoFocus
+            onClick={onCancelar}
+            disabled={cargando}
+            className="h-11 rounded-xl border border-white/10 bg-white/5 text-sm font-semibold text-stone-200 transition hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400 disabled:opacity-50"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            onClick={onConfirmar}
+            disabled={cargando}
+            className="h-11 rounded-xl bg-rose-500 text-sm font-bold text-white transition hover:bg-rose-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-300 disabled:opacity-60"
+          >
+            {cargando ? "Saliendo…" : "Cerrar sesión"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Layout                                                              */
+/* ------------------------------------------------------------------ */
 
 function MeserosContenido({ children }: { children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname() ?? "";
+  const searchParams = useSearchParams();
+  const tipoActual = searchParams?.get("tipo");
+
   const [esAdmin, setEsAdmin] = useState(false);
   const [rolUsuario, setRolUsuario] = useState<string | null>(null);
   const [cajaAbierta, setCajaAbierta] = useState<boolean | null>(null);
   const [saliendo, setSaliendo] = useState(false);
+  const [confirmando, setConfirmando] = useState(false);
 
   useEffect(() => {
     let activo = true;
@@ -54,11 +217,16 @@ function MeserosContenido({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // "Mesas" y "Llevar" comparten ruta: se distinguen por ?tipo=llevar
   const isActive = (href: string) => {
-    if (!pathname) return false;
-    const base = href.split("?")[0];
+    const [base, query] = href.split("?");
     if (base === "/meseros") return pathname === "/meseros";
-    return pathname.startsWith(base);
+    if (!pathname.startsWith(base)) return false;
+    if (base === "/meseros/mesas") {
+      const esLlevar = tipoActual === "llevar";
+      return query ? esLlevar : !esLlevar;
+    }
+    return true;
   };
 
   async function handleCerrarSesion() {
@@ -70,132 +238,196 @@ function MeserosContenido({ children }: { children: ReactNode }) {
       router.refresh();
     } finally {
       setSaliendo(false);
+      setConfirmando(false);
     }
   }
 
   const bloqueadoPorCajaCerrada =
     rolUsuario !== null && rolUsuario !== "admin" && cajaAbierta === false;
 
+  const focusRing =
+    "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400";
+
   return (
-    <div className="flex min-h-dvh flex-col bg-stone-950 text-stone-100 lg:flex-row">
-      <aside className="hidden border-r border-white/[0.07] bg-gradient-to-b from-stone-900 to-stone-950 lg:fixed lg:inset-y-0 lg:flex lg:w-60 lg:flex-col">
-        <div className="border-b border-white/[0.07] p-5">
-          <div className="flex items-center gap-3">
-            <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-amber-400 to-orange-500 text-lg font-black text-stone-950">
-              🍽️
-            </div>
-            <div className="min-w-0 leading-none">
-              <p className="truncate text-sm font-black uppercase tracking-tight text-white">
-                La Caprichosa
-              </p>
-              <p className="mt-1 text-[10px] font-semibold uppercase tracking-[0.25em] text-amber-400">
-                Piso · Meseros
-              </p>
-            </div>
+    <div className="min-h-dvh bg-stone-950 text-stone-100">
+      {/* ============ Sidebar (escritorio) ============ */}
+      <aside className="hidden border-r border-white/[0.06] bg-stone-900/60 lg:fixed lg:inset-y-0 lg:flex lg:w-64 lg:flex-col">
+        <div className="flex items-center gap-3 px-5 py-5">
+          <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-amber-400 text-stone-950">
+            <Icon name="mesas" className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <p className="truncate text-sm font-bold text-white">
+              La Caprichosa
+            </p>
+            <p className="text-xs text-stone-400">Panel de meseros</p>
           </div>
         </div>
 
-        <nav
-          aria-label="Navegación lateral del mesero"
-          className="flex-1 space-y-1.5 px-3 py-4"
-        >
-          {navMesero.map((item) => {
-            const active = isActive(item.href);
-            return (
-              <Link
-                key={item.label}
-                href={item.href}
-                className={`flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm transition ${
-                  active
-                    ? "bg-gradient-to-r from-amber-400 to-orange-500 font-extrabold text-stone-950 shadow-md shadow-orange-600/20"
-                    : "font-semibold text-stone-300 hover:bg-white/5 hover:text-white"
-                }`}
-              >
-                <span className="text-base">{item.icon}</span>
-                <span>{item.label}</span>
-              </Link>
-            );
-          })}
+        <nav aria-label="Navegación del mesero" className="flex-1 px-3 py-2">
+          <ul className="space-y-1">
+            {navMesero.map((item) => {
+              const active = isActive(item.href);
+              return (
+                <li key={item.label}>
+                  <Link
+                    href={item.href}
+                    aria-current={active ? "page" : undefined}
+                    className={`group relative flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${focusRing} ${
+                      active
+                        ? "bg-amber-400/10 text-amber-300"
+                        : "text-stone-400 hover:bg-white/5 hover:text-stone-100"
+                    }`}
+                  >
+                    {active && (
+                      <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-amber-400" />
+                    )}
+                    <Icon name={item.icon} />
+                    <span>{item.label}</span>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
         </nav>
 
-        {esAdmin && (
-          <div className="border-t border-white/[0.07] p-3">
+        <div className="space-y-1 border-t border-white/[0.06] p-3">
+          {esAdmin && (
             <Link
               href="/admin"
-              className="flex w-full items-center justify-center gap-2 rounded-xl border border-amber-400/35 bg-amber-400/10 px-3 py-2.5 text-xs font-extrabold text-amber-200 transition hover:bg-amber-400/20"
+              className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-amber-300 transition-colors hover:bg-amber-400/10 ${focusRing}`}
             >
-              <span>👑</span>
-              <span>Volver a Panel Admin</span>
+              <Icon name="admin" />
+              <span>Volver al panel admin</span>
             </Link>
-          </div>
-        )}
+          )}
+          <button
+            type="button"
+            onClick={() => setConfirmando(true)}
+            className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-stone-400 transition-colors hover:bg-rose-500/10 hover:text-rose-300 ${focusRing}`}
+          >
+            <Icon name="salir" />
+            <span>Cerrar sesión</span>
+          </button>
+        </div>
       </aside>
 
-      <div className="flex min-w-0 flex-1 flex-col pb-24 lg:pb-0 lg:pl-60">
-        {esAdmin && (
-          <div className="flex items-center justify-between border-b border-amber-400/25 bg-amber-500/10 px-4 py-2 text-xs lg:hidden">
-            <span className="font-bold text-amber-200">
-              Vista previa como Mesero
-            </span>
-            <Link
-              href="/admin"
-              className="rounded-lg bg-amber-400 px-2.5 py-1 font-black text-stone-950"
+      <div className="flex min-h-dvh min-w-0 flex-col lg:pl-64">
+        {/* ============ Cabecera (celular) ============ */}
+        <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-white/[0.06] bg-stone-950/90 px-4 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top))] backdrop-blur-xl lg:hidden">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-amber-400 text-stone-950">
+              <Icon name="mesas" className="h-4 w-4" />
+            </div>
+            <div className="min-w-0 leading-tight">
+              <p className="truncate text-sm font-bold text-white">
+                La Caprichosa
+              </p>
+              {cajaAbierta !== null && (
+                <p className="flex items-center gap-1.5 text-[11px] text-stone-400">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      cajaAbierta ? "bg-emerald-400" : "bg-stone-500"
+                    }`}
+                  />
+                  {cajaAbierta ? "Caja abierta" : "Caja cerrada"}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {esAdmin && (
+              <Link
+                href="/admin"
+                aria-label="Volver al panel admin"
+                className={`grid h-10 w-10 place-items-center rounded-xl text-amber-300 transition-colors hover:bg-amber-400/10 ${focusRing}`}
+              >
+                <Icon name="admin" />
+              </Link>
+            )}
+            <button
+              type="button"
+              aria-label="Cerrar sesión"
+              onClick={() => setConfirmando(true)}
+              className={`grid h-10 w-10 place-items-center rounded-xl text-stone-400 transition-colors hover:bg-white/5 hover:text-rose-300 ${focusRing}`}
             >
-              👑 Volver a Panel Admin
-            </Link>
+              <Icon name="salir" />
+            </button>
+          </div>
+        </header>
+
+        {esAdmin && (
+          <div className="border-b border-amber-400/20 bg-amber-400/[0.06] px-4 py-1.5 text-center text-xs text-amber-200 lg:text-left">
+            Vista previa como mesero
           </div>
         )}
 
-        <div className="flex-1 p-4 sm:p-6">
+        {/* ============ Contenido ============ */}
+        <main className="flex-1 p-4 pb-28 sm:p-6 sm:pb-28 lg:pb-6">
           {bloqueadoPorCajaCerrada ? (
-            <div className="mx-auto mt-8 max-w-md space-y-4 rounded-3xl border border-amber-400/30 bg-stone-900/90 p-6 text-center">
-              <div className="text-4xl">🔒</div>
-              <h1 className="text-xl font-black text-white">
+            <div className="mx-auto mt-10 max-w-md rounded-3xl border border-white/10 bg-stone-900 p-8 text-center">
+              <div className="mx-auto mb-4 grid h-14 w-14 place-items-center rounded-full bg-amber-400/10 text-amber-300">
+                <Icon name="caja" className="h-7 w-7" />
+              </div>
+              <h1 className="text-xl font-bold text-white">
                 La caja aún no está abierta
               </h1>
-              <p className="text-sm text-stone-400">
+              <p className="mt-2 text-sm leading-relaxed text-stone-400">
                 El administrador debe abrir la caja con su monto inicial antes
-                de que los meseros puedan tomar pedidos o trabajar en piso.
+                de que puedas tomar pedidos.
               </p>
               <button
                 type="button"
-                onClick={handleCerrarSesion}
-                disabled={saliendo}
-                className="rounded-xl bg-amber-400 px-5 py-2.5 text-xs font-black text-stone-950 hover:bg-amber-300 disabled:opacity-50"
+                onClick={() => setConfirmando(true)}
+                className={`mt-6 h-10 rounded-xl border border-white/10 bg-white/5 px-5 text-sm font-semibold text-stone-200 transition hover:bg-white/10 ${focusRing}`}
               >
-                {saliendo ? "Saliendo..." : "Cerrar sesión"}
+                Cerrar sesión
               </button>
             </div>
           ) : (
             children
           )}
-        </div>
+        </main>
       </div>
 
+      {/* ============ Barra inferior (celular): solo navegación ============ */}
       <nav
         aria-label="Navegación del mesero"
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-white/10 bg-stone-950/95 px-2 pt-1.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] backdrop-blur-xl lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-white/[0.08] bg-stone-950/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl lg:hidden"
       >
-        <div className="mx-auto grid max-w-xl grid-cols-4 gap-1.5">
+        <ul className="mx-auto grid max-w-xl grid-cols-4">
           {navMesero.map((item) => {
             const active = isActive(item.href);
             return (
-              <Link
-                key={item.label}
-                href={item.href}
-                className={`flex min-h-[54px] flex-col items-center justify-center gap-1 rounded-2xl px-2 py-1.5 text-center transition active:scale-95 ${
-                  active
-                    ? "bg-gradient-to-br from-amber-400 to-orange-500 font-extrabold text-stone-950 shadow-md shadow-orange-600/30"
-                    : "bg-white/[0.03] font-semibold text-stone-300 hover:bg-white/[0.07]"
-                }`}
-              >
-                <span className="text-lg leading-none">{item.icon}</span>
-                <span className="text-[11px] leading-tight">{item.label}</span>
-              </Link>
+              <li key={item.label}>
+                <Link
+                  href={item.href}
+                  aria-current={active ? "page" : undefined}
+                  className={`relative flex h-16 flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors ${focusRing} ${
+                    active
+                      ? "text-amber-300"
+                      : "text-stone-500 active:text-stone-300"
+                  }`}
+                >
+                  {active && (
+                    <span className="absolute inset-x-6 top-0 h-0.5 rounded-b-full bg-amber-400" />
+                  )}
+                  <Icon name={item.icon} className="h-[22px] w-[22px]" />
+                  <span>{item.label}</span>
+                </Link>
+              </li>
             );
           })}
-        </div>
+        </ul>
       </nav>
+
+      <ConfirmarSalida
+        abierto={confirmando}
+        cargando={saliendo}
+        onCancelar={() => setConfirmando(false)}
+        onConfirmar={handleCerrarSesion}
+      />
     </div>
   );
 }
@@ -204,8 +436,8 @@ export default function MeserosLayout({ children }: { children: ReactNode }) {
   return (
     <Suspense
       fallback={
-        <div className="min-h-dvh bg-stone-950 text-stone-100 p-6">
-          Cargando panel de meseros
+        <div className="grid min-h-dvh place-items-center bg-stone-950 text-sm text-stone-400">
+          Cargando panel de meseros…
         </div>
       }
     >

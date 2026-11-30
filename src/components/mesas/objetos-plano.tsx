@@ -66,7 +66,7 @@ export function useObjetosPlano(
   }, []);
 
   useEffect(() => {
-    cargar();
+    void cargar();
     const supabase = createClient();
     const canal = supabase
       .channel(`plano-objetos-${zona}`)
@@ -77,11 +77,10 @@ export function useObjetosPlano(
       )
       .subscribe();
     return () => {
-      supabase.removeChannel(canal);
+      void supabase.removeChannel(canal);
     };
   }, [cargar, zona]);
 
-  // Objetos de este sector, con la posición local (optimista) encima
   const objetos = useMemo(
     () =>
       todos
@@ -109,7 +108,6 @@ export function useObjetosPlano(
     });
   }, []);
 
-  // Mueve al instante en pantalla y guarda una sola vez (con retraso)
   const mover = useCallback(
     (id: string, pos: Pos, demora = 400) => {
       setLocal((p) => ({ ...p, [id]: pos }));

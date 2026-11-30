@@ -271,22 +271,17 @@ export async function marcarMesaLimpia(mesaId: string) {
   const auth = await obtenerUsuarioActual();
   if ("error" in auth) return { error: auth.error };
 
-  const { data: mesa, error: readErr } = await auth.supabase
+  const ahoraIso = new Date().toISOString();
+
+  await auth.supabase
     .from("mesas")
-    .select("id, estado")
-    .eq("id", mesaId)
-    .single();
-
-  if (readErr || !mesa) {
-    return { error: "Mesa no encontrada." };
-  }
-
-  if (mesa.estado === "ocupada") {
-    return {
-      error:
-        "La mesa sigue ocupada. Primero debe cerrarse/pagarse la cuenta en caja para pasar a sucia.",
-    };
-  }
+    .update({
+      estado: "disponible",
+      mesero_actual_id: null,
+      unida_con_id: null,
+      updated_at: ahoraIso,
+    })
+    .eq("unida_con_id", mesaId);
 
   const { error } = await auth.supabase
     .from("mesas")
@@ -294,7 +289,7 @@ export async function marcarMesaLimpia(mesaId: string) {
       estado: "disponible",
       mesero_actual_id: null,
       unida_con_id: null,
-      updated_at: new Date().toISOString(),
+      updated_at: ahoraIso,
     })
     .eq("id", mesaId);
 
@@ -303,56 +298,25 @@ export async function marcarMesaLimpia(mesaId: string) {
   return { success: true };
 }
 
-export async function liberarMesaSinConsumo(mesaId: string) {
+export async function liberarMesaDisponible(mesaId: string) {
   const auth = await obtenerUsuarioActual();
   if ("error" in auth) return { error: auth.error };
-
-  const { data: mesa, error: mesaErr } = await auth.supabase
-    .from("mesas")
-    .select("id, estado, unida_con_id")
-    .eq("id", mesaId)
-    .single();
-
-  if (mesaErr || !mesa) {
-    return { error: "Mesa no encontrada." };
-  }
-
-  if (mesa.estado === "sucia") {
-    return {
-      error:
-        "Esta mesa está sucia tras un pago; usa 'Ya limpié la mesa' al limpiarla.",
-    };
-  }
-
-  const cabezaId = mesa.unida_con_id ?? mesa.id;
 
   const { data: pedidoActivo } = await auth.supabase
     .from("pedidos")
     .select("id")
-    .eq("mesa_id", cabezaId)
+    .eq("mesa_id", mesaId)
     .in("estado", ["abierto", "en_cocina", "por_cobrar"])
     .limit(1)
     .maybeSingle();
 
   if (pedidoActivo) {
-    await auth.supabase
-      .from("pedidos")
-      .update({
-        estado: "cancelado",
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", pedidoActivo.id);
+    return {
+      error: "Esta mesa tiene un pedido activo; cóbralo o ciérralo primero.",
+    };
   }
 
-  await auth.supabase
-    .from("mesas")
-    .update({
-      unida_con_id: null,
-      estado: "disponible",
-      mesero_actual_id: null,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("unida_con_id", cabezaId);
+  const ahoraIso = new Date().toISOString();
 
   await auth.supabase
     .from("mesas")
@@ -360,13 +324,26 @@ export async function liberarMesaSinConsumo(mesaId: string) {
       unida_con_id: null,
       estado: "disponible",
       mesero_actual_id: null,
-      updated_at: new Date().toISOString(),
+      updated_at: ahoraIso,
     })
-    .eq("id", cabezaId);
+    .eq("unida_con_id", mesaId);
 
+  const { error } = await auth.supabase
+    .from("mesas")
+    .update({
+      unida_con_id: null,
+      estado: "disponible",
+      mesero_actual_id: null,
+      updated_at: ahoraIso,
+    })
+    .eq("id", mesaId);
+
+  if (error) return { error: error.message };
   refrescarOperacion();
   return { success: true };
 }
+
+export { liberarMesaDisponible as liberarMesaSinConsumo };
 
 export async function marcarMesaOcupadaPorComanda(mesaId: string) {
   const auth = await obtenerUsuarioActual();
@@ -379,12 +356,14 @@ export async function marcarMesaOcupadaPorComanda(mesaId: string) {
   );
   if (!opCheck.ok) return { error: opCheck.error };
 
+  const ahoraIso = new Date().toISOString();
+
   await auth.supabase
     .from("mesas")
     .update({
       estado: "ocupada",
       mesero_actual_id: auth.userId,
-      updated_at: new Date().toISOString(),
+      updated_at: ahoraIso,
     })
     .eq("unida_con_id", mesaId);
 
@@ -393,7 +372,7 @@ export async function marcarMesaOcupadaPorComanda(mesaId: string) {
     .update({
       estado: "ocupada",
       mesero_actual_id: auth.userId,
-      updated_at: new Date().toISOString(),
+      updated_at: ahoraIso,
     })
     .eq("id", mesaId);
 
@@ -422,11 +401,11 @@ export async function unirMesas(
 
   const { data: mesasData, error: readErr } = await auth.supabase
     .from("mesas")
-    .select("id, numero, estado, habilitada, mesero_actual_id, unida_con_id")
+    .select("id, estado, habilitada, mesero_actual_id, unida_con_id")
     .in("id", [mesaPrincipalId, mesaSecundariaId]);
 
   if (readErr || !mesasData || mesasData.length < 2) {
-    return { error: readErr?.message || "No se encontraron ambas mesas." };
+    return { error: "No se encontraron ambas mesas." };
   }
 
   const prin = mesasData.find((m) => m.id === mesaPrincipalId);
@@ -438,14 +417,14 @@ export async function unirMesas(
   if (!sec || !sec.habilitada) {
     return { error: "La mesa secundaria no está habilitada." };
   }
-  if (sec.estado === "sucia") {
-    return { error: "La mesa secundaria está sucia." };
+  if (sec.estado === "sucia" || sec.unida_con_id) {
+    return { error: "La mesa secundaria está sucia o ya unida." };
   }
 
   const cabezaRealId = prin.unida_con_id ?? prin.id;
   const meseroId = prin.mesero_actual_id ?? auth.userId;
 
-  const { error: errPrin } = await auth.supabase
+  const { error: updPrincipal } = await auth.supabase
     .from("mesas")
     .update({
       mesero_actual_id: meseroId,
@@ -453,9 +432,9 @@ export async function unirMesas(
     })
     .eq("id", cabezaRealId);
 
-  if (errPrin) return { error: errPrin.message };
+  if (updPrincipal) return { error: updPrincipal.message };
 
-  const { error: errSec } = await auth.supabase
+  const { error: updSec } = await auth.supabase
     .from("mesas")
     .update({
       unida_con_id: cabezaRealId,
@@ -464,7 +443,7 @@ export async function unirMesas(
     })
     .eq("id", mesaSecundariaId);
 
-  if (errSec) return { error: errSec.message };
+  if (updSec) return { error: updSec.message };
 
   refrescarOperacion();
   return { success: true, cabezaId: cabezaRealId };
@@ -616,8 +595,7 @@ export async function agregarItemAPedido(input: AgregarItemPedidoInput) {
 
   await recalcularTotalPedido(auth.supabase, pedidoId);
 
-  const marcarOcupada = input.marcarOcupadaAlMandar ?? false;
-  if (input.mesaId && marcarOcupada) {
+  if (input.mesaId && input.marcarOcupadaAlMandar) {
     await auth.supabase
       .from("mesas")
       .update({

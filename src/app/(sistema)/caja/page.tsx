@@ -145,7 +145,7 @@ export default function CajaPage() {
 
     const supabase = createClient();
     const canal = supabase
-      .channel("caja-realtime-croquis")
+      .channel(`admin-caja-croquis-rt-${Date.now()}`)
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "mesas" },
@@ -167,9 +167,29 @@ export default function CajaPage() {
           void cargarDatosCaja();
         },
       )
-      .subscribe();
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "cobros" },
+        () => {
+          void cargarDatosCaja();
+        },
+      )
+      .subscribe((status, err) => {
+        console.log("[CAJA RT]", status, err ?? "");
+        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+          void cargarDatosCaja();
+        }
+      });
+
+    const alVolverVisible = () => {
+      if (document.visibilityState === "visible") {
+        void cargarDatosCaja();
+      }
+    };
+    document.addEventListener("visibilitychange", alVolverVisible);
 
     return () => {
+      document.removeEventListener("visibilitychange", alVolverVisible);
       void supabase.removeChannel(canal);
     };
   }, [cargarDatosCaja]);

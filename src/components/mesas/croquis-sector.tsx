@@ -26,7 +26,6 @@ export type CroquisSectorProps = {
 /**
  * Lógica común de un sector: plano + objetos identificadores
  * (puerta, caja, cocina...) + barra de edición de objetos.
- * Los 4 croquis solo cambian la zona y la orientación.
  */
 export function CroquisSector({
   zona,

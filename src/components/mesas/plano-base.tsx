@@ -17,7 +17,6 @@ export type MesaPlanoItem = {
   habilitada: boolean;
   solo_fin_de_semana?: boolean;
   mesero_actual_id?: string | null;
-  /** Si tiene valor, esta mesa está unida a la mesa principal con ese id */
   unida_con_id?: string | null;
   pos_x?: number | null;
   pos_y?: number | null;
@@ -84,12 +83,12 @@ export const TIPOS_OBJETO: Record<
   },
 };
 
-// Límites (en %) y paso de la cuadrícula magnética
 export const PLANO_LIMITES = { xMin: 8, xMax: 90, yMin: 10, yMax: 88 };
 export const PASO_IMAN = 5;
 
 const clamp = (v: number, min: number, max: number) =>
   Math.min(max, Math.max(min, v));
+
 export const redondear = (v: number, paso: number) =>
   Math.round(v / paso) * paso;
 
@@ -105,24 +104,27 @@ function posDe(item: { pos_x?: number | null; pos_y?: number | null }): Pos {
   });
 }
 
-/*
- * El plano es un LIENZO de tamaño fijo (en px "virtuales") que se escala
- * para caber en la pantalla. Así las mesas nunca se encimen distinto en
- * celular que en PC, y el tamaño de todo es proporcional.
- */
 const LIENZO = {
-  horizontal: { w: 640, h: 420 },
-  vertical: { w: 420, h: 640 },
+  horizontal: { w: 640, h: 390 },
+  vertical: { w: 380, h: 390 },
 } as const;
-// En celular (pantalla angosta) el lienzo es más alto, así el croquis
-// ocupa casi toda la pantalla en vez de ser una tira baja.
+
 const LIENZO_MOVIL = {
-  horizontal: { w: 480, h: 560 },
-  vertical: { w: 440, h: 660 },
+  horizontal: { w: 460, h: 420 },
+  vertical: { w: 360, h: 380 },
 } as const;
+
 const ANCHO_MOVIL = 560;
 const ZOOMS = [1, 1.5, 2, 3];
-const ESCALA_MAX_AJUSTE = 1.25;
+const ESCALA_MAX_EDITOR = 1.25;
+const ESCALA_MAX_VISTA_MOVIL = 1.8;
+const ESCALA_MAX_VISTA = 1.3;
+// En celular las mesas nunca se ven más chicas que esto; si el plano es más
+// ancho que la pantalla, se desliza de lado (sube el número para verlas más grandes)
+const ESCALA_MIN_VISTA_MOVIL = 0.9;
+const MARGEN_EDITOR = 24;
+const RELLENO_VISTA = 14;
+const MIN_VISTA = { w: 240, h: 170 };
 
 type ManejadoresArrastre = {
   onIniciar: (e: ReactPointerEvent<HTMLElement>) => void;
@@ -150,7 +152,6 @@ const MesaBoton = memo(function MesaBoton({
   x: number;
   y: number;
   userId?: string;
-  /** Ej. "3+2" si la mesa forma parte de un grupo unido */
   grupo: string | null;
   compacto: boolean;
   seleccionada: boolean;
@@ -186,27 +187,27 @@ const MesaBoton = memo(function MesaBoton({
       onPointerUp={arrastrable ? arrastre.onTerminar : undefined}
       onPointerCancel={arrastrable ? arrastre.onTerminar : undefined}
       style={{ left: `${x}%`, top: `${y}%` }}
-      className={`absolute flex ${compacto ? "h-[66px] w-[66px]" : "h-[84px] w-[84px]"} -translate-x-1/2 -translate-y-1/2 select-none flex-col items-center justify-center rounded-2xl border-2 text-center ${estilo} ${
+      className={`absolute flex ${compacto ? "h-[62px] w-[62px]" : "h-[78px] w-[78px]"} -translate-x-1/2 -translate-y-1/2 select-none flex-col items-center justify-center rounded-2xl border-2 text-center ${estilo} ${
         seleccionada ? "z-20 ring-4 ring-amber-400" : "z-10"
       } ${arrastrable ? "touch-none" : ""}`}
     >
       {grupo && (
-        <span className="absolute -right-2 -top-2 grid h-7 w-7 place-items-center rounded-full border-2 border-stone-950 bg-indigo-500 text-[14px]">
+        <span className="absolute -right-2 -top-2 grid h-6 w-6 place-items-center rounded-full border-2 border-stone-950 bg-indigo-500 text-[12px]">
           🔗
         </span>
       )}
       <span
-        className={`${compacto ? "text-[12px]" : "text-[13px]"} leading-none opacity-80`}
+        className={`${compacto ? "text-[11px]" : "text-[12px]"} leading-none opacity-80`}
       >
         👥 {m.capacidad || 4}
       </span>
       <span
-        className={`my-0.5 ${compacto ? "text-[28px]" : "text-[34px]"} font-black leading-none`}
+        className={`my-0.5 ${compacto ? "text-[24px]" : "text-[30px]"} font-black leading-none`}
       >
         {m.numero}
       </span>
       <span
-        className={`${compacto ? "text-[11px]" : "text-[13px]"} max-w-full overflow-hidden whitespace-nowrap font-bold leading-none opacity-90`}
+        className={`${compacto ? "text-[10px]" : "text-[12px]"} max-w-full overflow-hidden whitespace-nowrap font-bold leading-none opacity-90`}
       >
         {!m.habilitada
           ? "Off"
@@ -265,7 +266,7 @@ const ObjetoBoton = memo(function ObjetoBoton({
       onPointerUp={arrastrable ? arrastre.onTerminar : undefined}
       onPointerCancel={arrastrable ? arrastre.onTerminar : undefined}
       style={{ left: `${x}%`, top: `${y}%` }}
-      className={`absolute flex -translate-x-1/2 -translate-y-1/2 select-none items-center gap-1.5 whitespace-nowrap rounded-xl border-2 ${compacto ? "px-2 py-1 text-[14px]" : "px-3 py-1.5 text-[17px]"} font-extrabold ${tipo.clase} ${
+      className={`absolute flex -translate-x-1/2 -translate-y-1/2 select-none items-center gap-1.5 whitespace-nowrap rounded-xl border-2 ${compacto ? "px-2 py-1 text-[13px]" : "px-3 py-1.5 text-[15px]"} font-extrabold ${tipo.clase} ${
         !editable
           ? "pointer-events-none z-[5]"
           : seleccionado
@@ -274,7 +275,7 @@ const ObjetoBoton = memo(function ObjetoBoton({
       } ${arrastrable ? "touch-none" : ""}`}
     >
       <span
-        className={`${compacto ? "text-[18px]" : "text-[22px]"} leading-none`}
+        className={`${compacto ? "text-[16px]" : "text-[20px]"} leading-none`}
       >
         {tipo.emoji}
       </span>
@@ -320,14 +321,11 @@ export function PlanoBase({
   objetos?: ObjetoPlano[];
   userId?: string;
   modoEditor?: boolean;
-  /** Resalta la mesa seleccionada sin activar el modo diseño (ej. modo unir) */
   modoSeleccion?: boolean;
-  /** Todas las mesas (de todos los sectores) para detectar grupos unidos */
   todasLasMesas?: MesaPlanoItem[];
   iman?: boolean;
   mesaSeleccionadaId?: string | null;
   objetoSeleccionadoId?: string | null;
-  /** Se llama con la posición ya ajustada (imán + límites) en % */
   onClickPlano: (xPct: number, yPct: number) => void;
   onClickMesa: (mesa: MesaPlanoItem) => void;
   onClickObjeto?: (objeto: ObjetoPlano) => void;
@@ -340,23 +338,97 @@ export function PlanoBase({
 
   const [zi, setZi] = useState(0);
   const [ancho, setAncho] = useState(0);
+  const [altoMax, setAltoMax] = useState(520);
 
   const movil = ancho > 0 && ancho < ANCHO_MOVIL;
   const { w, h } = (movil ? LIENZO_MOVIL : LIENZO)[orientacion];
 
-  // Mide el ancho disponible y escala el lienzo para que quepa
   useEffect(() => {
     const el = cajaRef.current;
     if (!el) return;
-    const medir = () => setAncho(el.clientWidth);
+    const medir = () => {
+      setAncho(el.clientWidth);
+      setAltoMax(Math.max(300, Math.round(window.innerHeight * 0.62)));
+    };
     medir();
     const ro = new ResizeObserver(medir);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
-  const ajuste = ancho ? Math.min(ancho / w, ESCALA_MAX_AJUSTE) : 0.5;
+  // Parte del lienzo que se muestra:
+  //  - editor: el lienzo completo (más un margen) para poder arrastrar a cualquier lado
+  //  - vista: solo el rectángulo que ocupan las mesas y objetos, para verlos más grandes
+  const vista = useMemo(() => {
+    if (modoEditor) {
+      return {
+        x: -MARGEN_EDITOR,
+        y: -MARGEN_EDITOR,
+        w: w + MARGEN_EDITOR * 2,
+        h: h + MARGEN_EDITOR * 2,
+      };
+    }
+    const mitadMesa = (movil ? 62 : 78) / 2 + 8;
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    const abrir = (cx: number, cy: number, hw: number, hh: number) => {
+      x0 = Math.min(x0, cx - hw);
+      y0 = Math.min(y0, cy - hh);
+      x1 = Math.max(x1, cx + hw);
+      y1 = Math.max(y1, cy + hh);
+    };
+    for (const m of mesas) {
+      const p = posDe(m);
+      abrir((p.x / 100) * w, (p.y / 100) * h, mitadMesa, mitadMesa);
+    }
+    for (const o of objetos) {
+      const p = posDe(o);
+      const texto = (
+        o.etiqueta || (TIPOS_OBJETO[o.tipo] ?? TIPOS_OBJETO.otro).nombre
+      ).length;
+      const hw = (texto * (movil ? 7.5 : 9) + (movil ? 40 : 56)) / 2;
+      abrir((p.x / 100) * w, (p.y / 100) * h, hw, movil ? 18 : 22);
+    }
+    if (!Number.isFinite(x0)) return { x: 0, y: 0, w, h };
+    x0 -= RELLENO_VISTA;
+    y0 -= RELLENO_VISTA;
+    x1 += RELLENO_VISTA;
+    y1 += RELLENO_VISTA;
+    let bw = x1 - x0;
+    let bh = y1 - y0;
+    if (bw < MIN_VISTA.w) {
+      const d = (MIN_VISTA.w - bw) / 2;
+      x0 -= d;
+      bw = MIN_VISTA.w;
+    }
+    if (bh < MIN_VISTA.h) {
+      const d = (MIN_VISTA.h - bh) / 2;
+      y0 -= d;
+      bh = MIN_VISTA.h;
+    }
+    return { x: x0, y: y0, w: bw, h: bh };
+  }, [modoEditor, mesas, objetos, w, h, movil]);
+
+  const tope = modoEditor
+    ? ESCALA_MAX_EDITOR
+    : movil
+      ? ESCALA_MAX_VISTA_MOVIL
+      : ESCALA_MAX_VISTA;
+  const piso = !modoEditor && movil ? ESCALA_MIN_VISTA_MOVIL : 0.2;
+  const ajuste = ancho
+    ? Math.max(piso, Math.min(ancho / vista.w, altoMax / vista.h, tope))
+    : 0.5;
   const escala = ajuste * ZOOMS[zi];
+  const desborda = !modoEditor && ancho > 0 && vista.w * escala > ancho + 2;
+
+  // Si hay que deslizar, empezar con el plano centrado
+  useEffect(() => {
+    const el = cajaRef.current;
+    if (!el || modoEditor || zi !== 0) return;
+    el.scrollLeft = Math.max(0, (el.scrollWidth - el.clientWidth) / 2);
+  }, [modoEditor, zi, ancho, vista.w, escala]);
 
   const propsRef = useRef({
     iman,
@@ -373,7 +445,6 @@ export function PlanoBase({
     onMoverObjeto,
   };
 
-  // El rect del lienzo ya viene escalado, por eso el % sale bien
   const calcPos = useCallback((cx: number, cy: number): Pos | null => {
     const el = areaRef.current;
     if (!el) return null;
@@ -456,7 +527,6 @@ export function PlanoBase({
     if (pos) onClickPlano(pos.x, pos.y);
   }
 
-  // Grupos de mesas unidas: id de mesa -> "3+2" (principal primero)
   const grupos = useMemo(() => {
     const todas = todasLasMesas ?? mesas;
     const texto = new Map<string, string>();
@@ -480,7 +550,6 @@ export function PlanoBase({
     return texto;
   }, [todasLasMesas, mesas]);
 
-  // Líneas que conectan visualmente las mesas unidas
   const lineas = mesas
     .filter((m) => m.unida_con_id)
     .flatMap((m) => {
@@ -503,9 +572,8 @@ export function PlanoBase({
         orientacion === "vertical" ? "mx-auto w-full max-w-md" : "w-full"
       } ${editando ? "border-amber-400/70" : "border-white/10"}`}
     >
-      {/* Barra: sector + zoom (fuera del lienzo, siempre del mismo tamaño) */}
       <div className="mb-2 flex items-center justify-between gap-2 px-1">
-        <span className="truncate rounded-lg border border-white/10 bg-stone-900 px-2.5 py-1.5 text-[11px] font-bold uppercase tracking-wider text-stone-300">
+        <span className="min-w-0 truncate rounded-lg border border-white/10 bg-stone-900 px-2.5 py-1.5 text-[11px] font-bold uppercase tracking-wider text-stone-300">
           📍 {tituloSector}
         </span>
         <div className="flex items-center gap-1.5">
@@ -518,7 +586,7 @@ export function PlanoBase({
           >
             −
           </button>
-          <span className="w-10 text-center text-[11px] font-bold text-stone-400">
+          <span className="hidden w-10 text-center text-[11px] font-bold text-stone-400 sm:block">
             {Math.round(ZOOMS[zi] * 100)}%
           </span>
           <button
@@ -533,14 +601,13 @@ export function PlanoBase({
         </div>
       </div>
 
-      {/* Zona con desplazamiento (se mueve con el dedo si hay zoom) */}
       <div
         ref={cajaRef}
-        className="max-h-[78vh] overflow-auto overscroll-contain rounded-2xl [scrollbar-gutter:stable] sm:max-h-[68vh]"
+        className="flex overflow-auto overscroll-contain rounded-2xl [scrollbar-gutter:stable]"
       >
         <div
-          style={{ width: w * escala, height: h * escala }}
-          className="mx-auto"
+          style={{ width: vista.w * escala, height: vista.h * escala }}
+          className="relative m-auto shrink-0 overflow-hidden rounded-2xl bg-stone-900/40"
         >
           <div
             ref={areaRef}
@@ -548,12 +615,15 @@ export function PlanoBase({
             style={{
               width: w,
               height: h,
-              transform: `scale(${escala})`,
+              transform: `translate(${-vista.x * escala}px, ${-vista.y * escala}px) scale(${escala})`,
               transformOrigin: "top left",
             }}
-            className="relative select-none overflow-hidden rounded-2xl bg-stone-900/40"
+            className={`relative select-none ${
+              modoEditor
+                ? "rounded-xl bg-stone-900/70 ring-1 ring-white/20"
+                : ""
+            }`}
           >
-            {/* Cuadrícula guía: solo al diseñar */}
             {modoEditor && (
               <div
                 aria-hidden
@@ -566,9 +636,8 @@ export function PlanoBase({
               />
             )}
 
-            {/* Rótulos de relleno mientras no haya objetos reales */}
-            {!hayObjetos && (
-              <div className="pointer-events-none absolute inset-x-3 top-2 flex items-center justify-between text-[14px] font-bold uppercase tracking-wider text-stone-500">
+            {modoEditor && !hayObjetos && (
+              <div className="pointer-events-none absolute inset-x-3 top-2 flex items-center justify-between text-[13px] font-bold uppercase tracking-wider text-stone-500">
                 <span className="rounded-lg border border-white/5 bg-stone-900 px-2 py-1">
                   🚪 Entrada
                 </span>
@@ -584,10 +653,10 @@ export function PlanoBase({
             {!hayAlgo && (
               <div className="absolute inset-0 grid place-items-center px-6 text-center">
                 <div>
-                  <p className="text-[20px] font-bold text-stone-300">
+                  <p className="text-[18px] font-bold text-stone-300">
                     Aún no hay mesas en {tituloSector}
                   </p>
-                  <p className="mt-1 text-[15px] text-stone-500">
+                  <p className="mt-1 text-[13px] text-stone-500">
                     {modoEditor
                       ? "Toca «+ Mesa» para agregar y ubicar mesas aquí."
                       : "Sin mesas habilitadas en este sector."}
@@ -662,6 +731,12 @@ export function PlanoBase({
           </div>
         </div>
       </div>
+
+      {desborda && (
+        <p className="mt-1.5 text-center text-[11px] font-semibold text-stone-500">
+          ↔ Desliza para ver todo el sector
+        </p>
+      )}
     </div>
   );
 }

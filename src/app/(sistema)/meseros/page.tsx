@@ -22,13 +22,12 @@ type Stats = {
   mesasHoy: number;
   localHoy: number;
   llevarHoy: number;
-  ventasBs: number;
   propinasBs: number;
   fueraHorario: boolean;
   horaBo: string;
 };
 
-const META_BS = 600;
+const META_MESAS_DIA = 15;
 
 const ESTADO_BADGE: Record<string, { texto: string; cls: string }> = {
   abierto: { texto: "Abierto", cls: "bg-sky-400/15 text-sky-300" },
@@ -58,7 +57,6 @@ export default function MeseroDashboardPage() {
     mesasHoy: 0,
     localHoy: 0,
     llevarHoy: 0,
-    ventasBs: 0,
     propinasBs: 0,
     fueraHorario: false,
     horaBo: "",
@@ -108,12 +106,12 @@ export default function MeseroDashboardPage() {
       supabase.from("profiles").select("nombre").eq("id", user.id).single(),
       supabase
         .from("pedidos")
-        .select("id, origen, mesa_id, total")
+        .select("id, origen, mesa_id")
         .eq("mesero_id", user.id)
         .gte("created_at", `${bo.fechaBolivia}T00:00:00.000-04:00`),
       supabase
         .from("cobros")
-        .select("monto, propina")
+        .select("propina")
         .eq("mesero_id", user.id)
         .gte("created_at", `${bo.fechaBolivia}T00:00:00.000-04:00`),
       supabase
@@ -145,15 +143,12 @@ export default function MeseroDashboardPage() {
     ]);
 
     const hoy = pHoy ?? [];
-    const vCob = (cHoy ?? []).reduce((a, b) => a + Number(b.monto || 0), 0);
-    const vPed = hoy.reduce((a, b) => a + Number(b.total || 0), 0);
 
     setStats({
       nombre: prof?.nombre || user.email || "Mesero",
       mesasHoy: new Set(hoy.map((x) => x.mesa_id).filter(Boolean)).size,
       localHoy: hoy.filter((x) => x.origen === "salon").length,
       llevarHoy: hoy.filter((x) => x.origen !== "salon").length,
-      ventasBs: vCob > 0 ? vCob : vPed,
       propinasBs: (cHoy ?? []).reduce((a, b) => a + Number(b.propina || 0), 0),
       fueraHorario: bo.fueraDeHorario,
       horaBo: bo.horaBoliviaTexto,
@@ -238,7 +233,10 @@ export default function MeseroDashboardPage() {
       !m.unida_con_id &&
       m.mesero_actual_id === userId,
   );
-  const pct = Math.min(100, Math.round((stats.ventasBs / META_BS) * 100));
+  const pct = Math.min(
+    100,
+    Math.round((stats.mesasHoy / META_MESAS_DIA) * 100),
+  );
   const radio = 52;
   const circ = 2 * Math.PI * radio;
   const offset = circ * (1 - pct / 100);
@@ -259,13 +257,6 @@ export default function MeseroDashboardPage() {
               BO · {stats.fueraHorario ? "Fuera de horario" : "Horario activo"}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setModalSalir(true)}
-            className="min-h-[42px] rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-xs font-bold text-stone-200 transition active:scale-95 hover:border-rose-400/40 hover:bg-rose-500/10 hover:text-rose-200"
-          >
-            Salir
-          </button>
         </div>
       </header>
 
@@ -443,19 +434,21 @@ export default function MeseroDashboardPage() {
                     <p className="text-2xl font-black tabular-nums text-white">
                       {cargando ? "—" : `${pct}%`}
                     </p>
-                    <p className="text-[10px] text-stone-400">de la meta</p>
+                    <p className="text-[10px] text-stone-400">
+                      de {META_MESAS_DIA} mesas
+                    </p>
                   </div>
                 </div>
               </div>
               <div className="space-y-3">
                 <div>
-                  <p className="text-[11px] text-stone-400">Ventas</p>
+                  <p className="text-[11px] text-stone-400">Mesas atendidas</p>
                   <p className="text-xl font-black tabular-nums text-amber-300">
-                    {cargando ? "—" : `Bs ${stats.ventasBs.toFixed(2)}`}
+                    {cargando ? "—" : `${stats.mesasHoy} / ${META_MESAS_DIA}`}
                   </p>
                 </div>
                 <div>
-                  <p className="text-[11px] text-stone-400">Propinas</p>
+                  <p className="text-[11px] text-stone-400">Tus propinas</p>
                   <p className="text-xl font-black tabular-nums text-emerald-300">
                     {cargando ? "—" : `Bs ${stats.propinasBs.toFixed(2)}`}
                   </p>
@@ -537,9 +530,7 @@ export default function MeseroDashboardPage() {
               ⚠️ ¿Seguro que deseas cerrar sesión?
             </h3>
             <p className="text-xs leading-relaxed text-stone-300">
-              Se guardará la <strong>hora exacta de Bolivia</strong>. El jefe lo
-              sabrá y, si cierras antes de horario o sin cuadrar, serás el{" "}
-              <strong>primer sospechoso</strong> ante cualquier falta de dinero.
+              Se guardará la <strong>hora exacta de Bolivia</strong>.
             </p>
             <input
               value={motivo}

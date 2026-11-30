@@ -1,16 +1,18 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   agregarItemAPedido,
-  cambiarItemPedido,
   eliminarItemPedido,
   marcarMesaOcupadaPorComanda,
   separarMesas,
   unirMesas,
-  type SeleccionPersonalizacion,
 } from "@/actions/ventas-mesas.actions";
+
+/* ------------------------------------------------------------------ */
+/*  Tipos (iguales que antes para no romper las páginas que los usan)   */
+/* ------------------------------------------------------------------ */
 
 export type CategoriaComanda = {
   id: string;
@@ -31,6 +33,7 @@ export type ProductoComanda = {
   categoria: string;
   precio_base: number;
   imagen_url?: string | null;
+  /** Ya no se usa: los extras son productos normales del menú. */
   personalizacion?: GrupoPersonalizacionComanda[] | null;
   stock_actual?: number | null;
   controlar_stock?: boolean | null;
@@ -75,17 +78,36 @@ export type MeseroOpcion = {
   nombre: string;
 };
 
-const ESTADO_PEDIDO: Record<string, { texto: string; clase: string }> = {
-  abierto: { texto: "Abierto", clase: "bg-sky-400/15 text-sky-300" },
-  en_cocina: {
-    texto: "En preparación",
-    clase: "bg-amber-400/15 text-amber-300",
-  },
-  por_cobrar: {
-    texto: "Por cobrar",
-    clase: "bg-emerald-400/15 text-emerald-300",
-  },
-};
+/* ------------------------------------------------------------------ */
+/*  Utilidades                                                         */
+/* ------------------------------------------------------------------ */
+
+type Aviso = { tipo: "ok" | "error" | "alerta"; texto: string };
+type Borrador = Record<string, number>;
+type Vista = "fotos" | "lista";
+
+const EMPTY_ITEMS: ItemPedidoComanda[] = [];
+const EMPTY_BORRADOR: Borrador = {};
+const CLAVE_VISTA = "comanda-vista";
+
+/**
+ * Si tus fotos están en Supabase Storage (plan Pro) pon esto en true y se
+ * pedirán miniaturas de 240 px en vez de la foto completa.
+ */
+const MINIATURAS_SUPABASE = false;
+
+function urlMini(url: string, ancho: number) {
+  if (!MINIATURAS_SUPABASE) return url;
+  const marca = "/storage/v1/object/public/";
+  if (!url.includes(marca)) return url;
+  return (
+    url.replace(marca, "/storage/v1/render/image/public/") +
+    `${url.includes("?") ? "&" : "?"}width=${ancho}&quality=60`
+  );
+}
+
+const fmtBs = (n: number) => `Bs ${Number(n || 0).toFixed(2)}`;
+const norm = (s: string) => s.trim().toLowerCase();
 
 function formatHoraBO(iso: string | Date, incluirSegundos = false) {
   return new Intl.DateTimeFormat("es-BO", {
@@ -96,6 +118,186 @@ function formatHoraBO(iso: string | Date, incluirSegundos = false) {
     hour12: true,
   }).format(new Date(iso));
 }
+
+type Linea = {
+  key: string;
+  nombre: string;
+  cantidad: number;
+  subtotal: number;
+  nota?: string | null;
+  item?: ItemPedidoComanda;
+  prodId?: string;
+  nuevo?: boolean;
+  enviado?: boolean;
+};
+
+/* ------------------------------------------------------------------ */
+/*  Tarjetas del menú (memo: tocar una no repinta las demás)            */
+/* ------------------------------------------------------------------ */
+
+type PropsTarjeta = {
+  p: ProductoComanda;
+  cantidad: number;
+  nuevo: number;
+  emoji: string;
+  sinStock: boolean;
+  onSumar: (id: string) => void;
+  onRestar: (id: string) => void;
+};
+
+const TarjetaFoto = memo(function TarjetaFoto({
+  p,
+  cantidad,
+  nuevo,
+  emoji,
+  sinStock,
+  onSumar,
+  onRestar,
+}: PropsTarjeta) {
+  return (
+    <div className="relative [contain-intrinsic-size:auto_150px] [content-visibility:auto]">
+      <button
+        type="button"
+        disabled={sinStock}
+        onClick={() => onSumar(p.id)}
+        className={`block w-full overflow-hidden rounded-xl border text-left transition active:scale-[0.96] ${
+          cantidad > 0
+            ? "border-amber-400/70 bg-amber-400/[0.07]"
+            : "border-white/10 bg-stone-950"
+        } ${sinStock ? "cursor-not-allowed opacity-50" : ""}`}
+      >
+        <div className="relative aspect-[5/4] w-full overflow-hidden bg-stone-800">
+          {p.imagen_url ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={urlMini(p.imagen_url, 240)}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              draggable={false}
+              className="h-full w-full object-cover"
+            />
+          ) : (
+            <div className="grid h-full w-full place-items-center bg-gradient-to-br from-stone-800 to-stone-900 text-3xl">
+              {emoji}
+            </div>
+          )}
+          {cantidad > 0 && (
+            <span className="absolute right-1 top-1 grid h-6 min-w-6 place-items-center rounded-full bg-amber-400 px-1 text-xs font-black tabular-nums text-stone-950 shadow">
+              {cantidad}
+            </span>
+          )}
+          {sinStock && (
+            <span className="absolute inset-x-0 bottom-0 bg-rose-600/90 py-px text-center text-[10px] font-extrabold uppercase text-white">
+              Agotado
+            </span>
+          )}
+        </div>
+        <div className="px-1.5 pb-1.5 pt-1">
+          <p className="line-clamp-2 min-h-8 text-[12px] font-bold leading-4 text-white">
+            {p.nombre}
+          </p>
+          <p className="text-[13px] font-extrabold tabular-nums text-amber-300">
+            {fmtBs(Number(p.precio_base))}
+          </p>
+        </div>
+      </button>
+
+      {nuevo > 0 && (
+        <button
+          type="button"
+          aria-label={`Quitar uno de ${p.nombre}`}
+          onClick={() => onRestar(p.id)}
+          className="absolute left-1 top-1 grid h-8 w-8 place-items-center rounded-full bg-stone-950/85 text-lg font-black text-white shadow backdrop-blur active:scale-90"
+        >
+          −
+        </button>
+      )}
+    </div>
+  );
+});
+
+const FilaLista = memo(function FilaLista({
+  p,
+  cantidad,
+  nuevo,
+  emoji,
+  sinStock,
+  onSumar,
+  onRestar,
+}: PropsTarjeta) {
+  return (
+    <div
+      className={`flex items-center gap-2 rounded-xl border px-1.5 py-1 [contain-intrinsic-size:auto_58px] [content-visibility:auto] ${
+        cantidad > 0
+          ? "border-amber-400/60 bg-amber-400/[0.07]"
+          : "border-white/10 bg-stone-950"
+      } ${sinStock ? "opacity-50" : ""}`}
+    >
+      <button
+        type="button"
+        disabled={sinStock}
+        onClick={() => onSumar(p.id)}
+        className="flex min-w-0 flex-1 items-center gap-2 text-left active:opacity-70"
+      >
+        <span className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-lg bg-stone-800 text-xl">
+          {p.imagen_url ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={urlMini(p.imagen_url, 120)}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              draggable={false}
+              className="h-full w-full object-cover"
+            />
+          ) : (
+            emoji
+          )}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="line-clamp-2 block text-[13px] font-bold leading-4 text-white">
+            {p.nombre}
+          </span>
+          <span className="block text-[13px] font-extrabold tabular-nums text-amber-300">
+            {sinStock ? "Agotado" : fmtBs(Number(p.precio_base))}
+          </span>
+        </span>
+      </button>
+
+      <div className="flex shrink-0 items-center gap-1">
+        {nuevo > 0 && (
+          <button
+            type="button"
+            aria-label={`Quitar uno de ${p.nombre}`}
+            onClick={() => onRestar(p.id)}
+            className="grid h-10 w-10 place-items-center rounded-lg bg-white/10 text-lg font-black text-white active:scale-90"
+          >
+            −
+          </button>
+        )}
+        {cantidad > 0 && (
+          <span className="w-6 text-center text-sm font-black tabular-nums text-amber-300">
+            {cantidad}
+          </span>
+        )}
+        <button
+          type="button"
+          disabled={sinStock}
+          aria-label={`Añadir ${p.nombre}`}
+          onClick={() => onSumar(p.id)}
+          className="grid h-10 w-10 place-items-center rounded-lg bg-amber-400 text-lg font-black text-stone-950 active:scale-90 disabled:opacity-30"
+        >
+          +
+        </button>
+      </div>
+    </div>
+  );
+});
+
+/* ------------------------------------------------------------------ */
+/*  Modal                                                              */
+/* ------------------------------------------------------------------ */
 
 export function ModalMenuComanda({
   abierto,
@@ -120,52 +322,36 @@ export function ModalMenuComanda({
   productos: ProductoComanda[];
   pedidos: PedidoComanda[];
   onPedidoActualizado?: () => Promise<void> | void;
-  onNotificar?: (msg: {
-    tipo: "ok" | "error" | "alerta";
-    texto: string;
-  }) => void;
+  onNotificar?: (msg: Aviso) => void;
 }) {
   const router = useRouter();
-  const [catFiltro, setCatFiltro] = useState<string>("Todas");
+
+  const [catFiltro, setCatFiltro] = useState("Todas");
   const [busqueda, setBusqueda] = useState("");
+  const [vista, setVista] = useState<Vista>("fotos");
   const [clienteLlevar, setClienteLlevar] = useState("");
   const [pedidoLlevarId, setPedidoLlevarId] = useState<string | null>(null);
+  const [verPedido, setVerPedido] = useState(false);
   const [mesaParaUnirId, setMesaParaUnirId] = useState("");
-  const [verTicketMovil, setVerTicketMovil] = useState(false);
+  const [confirmarSalida, setConfirmarSalida] = useState(false);
 
-  const [procesandoItemIds, setProcesandoItemIds] = useState<string[]>([]);
-  const [mandandoComanda, setMandandoComanda] = useState(false);
-  const [comandaBloqueada, setComandaBloqueada] = useState(false);
+  // Borradores: lo que el mesero va tocando. Vive solo en el teléfono hasta
+  // que se manda la comanda. Uno por mesa, para no perderlo al cambiar.
+  const [borradores, setBorradores] = useState<Record<string, Borrador>>({});
+  const [enviados, setEnviados] = useState<Set<string>>(() => new Set());
   const [ultimoEnvioHora, setUltimoEnvioHora] = useState<string | null>(null);
-  const [avisoLocal, setAvisoLocal] = useState<{
-    tipo: "ok" | "error" | "alerta";
-    texto: string;
-  } | null>(null);
+  const [mandando, setMandando] = useState(false);
+  const [trabajando, setTrabajando] = useState(false);
+  const [procesandoIds, setProcesandoIds] = useState<string[]>([]);
+  const [aviso, setAviso] = useState<Aviso | null>(null);
 
-  const [prodSel, setProdSel] = useState<ProductoComanda | null>(null);
-  const [cantidad, setCantidad] = useState(1);
-  const [radioSel, setRadioSel] = useState<Record<string, string>>({});
-  const [checksSel, setChecksSel] = useState<Record<string, string[]>>({});
-  const [notaItem, setNotaItem] = useState("");
+  const marcadoRef = useRef<Set<string>>(new Set());
+  const onNotificarRef = useRef(onNotificar);
+  const onActualizadoRef = useRef(onPedidoActualizado);
+  onNotificarRef.current = onNotificar;
+  onActualizadoRef.current = onPedidoActualizado;
 
-  const [itemCambiandoId, setItemCambiandoId] = useState<string | null>(null);
-  const [reemplazoMenuItemId, setReemplazoMenuItemId] = useState("");
-  const [notaReemplazo, setNotaReemplazo] = useState("");
-
-  const [isPending, startTransition] = useTransition();
-
-  useEffect(() => {
-    if (!abierto) {
-      setAvisoLocal(null);
-    }
-  }, [abierto]);
-
-  useEffect(() => {
-    setComandaBloqueada(false);
-    setUltimoEnvioHora(null);
-  }, [mesaActiva?.id, esLlevar]);
-
-  if (!abierto) return null;
+  /* ---------- datos derivados ---------- */
 
   const mesaCabeza = mesaActiva?.unida_con_id
     ? (todasLasMesas.find((m) => m.id === mesaActiva.unida_con_id) ??
@@ -195,311 +381,96 @@ export function ModalMenuComanda({
         ) ?? null)
       : null;
 
-  const itemsMostrados = pedidoActual?.items ?? [];
-  const totalItemsPedido = itemsMostrados.reduce(
-    (s, it) => s + Number(it.cantidad || 1),
-    0,
-  );
-
-  const estaEnPreparacion =
-    Boolean(ultimoEnvioHora) ||
-    pedidoActual?.estado === "en_cocina" ||
-    mesaCabeza?.estado === "ocupada";
+  const itemsMostrados = pedidoActual?.items ?? EMPTY_ITEMS;
 
   const meseroActivoId =
     pedidoActual?.mesero_id || mesaCabeza?.mesero_actual_id || "";
-
   const nombreMeseroActual =
     meseros.find((ms) => ms.id === meseroActivoId)?.nombre ||
-    (pedidoActual ? "Mesero asignado" : "Se asignará al mandar comanda");
+    (pedidoActual ? "Mesero asignado" : "Se asigna al mandar");
 
-  function notificar(tipo: "ok" | "error" | "alerta", texto: string) {
-    setAvisoLocal({ tipo, texto });
-    if (onNotificar) {
-      onNotificar({ tipo, texto });
+  const clave = esLlevar ? "llevar" : (mesaCabeza?.id ?? "sin-mesa");
+  const borrador = borradores[clave] ?? EMPTY_BORRADOR;
+
+  const productosActivos = useMemo(
+    () => productos.filter((p) => p.activo !== false),
+    [productos],
+  );
+  const porId = useMemo(
+    () => new Map(productos.map((p) => [p.id, p])),
+    [productos],
+  );
+  const porNombre = useMemo(
+    () => new Map(productos.map((p) => [norm(p.nombre), p])),
+    [productos],
+  );
+  const emojiCategoria = useMemo(() => {
+    const m = new Map<string, string>();
+    categorias.forEach((c) => m.set(c.nombre, c.emoji || "🍽️"));
+    return m;
+  }, [categorias]);
+
+  const enPedidoPorNombre = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const it of itemsMostrados) {
+      const k = norm(it.nombre_item);
+      m.set(k, (m.get(k) || 0) + Number(it.cantidad || 0));
     }
-  }
+    return m;
+  }, [itemsMostrados]);
 
-  function prepararProducto(prod: ProductoComanda) {
-    setProdSel(prod);
-    setCantidad(1);
-    setNotaItem("");
-    const r: Record<string, string> = {};
-    const c: Record<string, string[]> = {};
-    (prod.personalizacion ?? []).forEach((g) => {
-      if (g.tipo === "radio" && g.opciones[0])
-        r[g.titulo] = g.opciones[0].nombre;
-      if (g.tipo === "checkbox") c[g.titulo] = [];
-    });
-    setRadioSel(r);
-    setChecksSel(c);
-  }
-
-  function calcularExtras(prod: ProductoComanda): SeleccionPersonalizacion[] {
-    const extras: SeleccionPersonalizacion[] = [];
-    (prod.personalizacion ?? []).forEach((g) => {
-      if (g.tipo === "radio") {
-        const s = radioSel[g.titulo];
-        if (s) {
-          const op = g.opciones.find((o) => o.nombre === s);
-          extras.push({
-            grupo: g.titulo,
-            seleccion: s,
-            extraBs: Number(op?.precioExtra || 0),
-          });
-        }
-      } else {
-        const arr = checksSel[g.titulo] ?? [];
-        if (arr.length > 0) {
-          const ex = arr.reduce((sum, n) => {
-            const op = g.opciones.find((o) => o.nombre === n);
-            return sum + Number(op?.precioExtra || 0);
-          }, 0);
-          extras.push({ grupo: g.titulo, seleccion: arr, extraBs: ex });
-        }
-      }
-    });
-    return extras;
-  }
-
-  function handleAgregarProducto() {
-    if (!prodSel) return;
-    if (prodSel.controlar_stock && Number(prodSel.stock_actual ?? 0) <= 0) {
-      notificar("error", `"${prodSel.nombre}" está agotado.`);
-      return;
+  const cantidades = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const p of productosActivos) {
+      const n =
+        (enPedidoPorNombre.get(norm(p.nombre)) || 0) + (borrador[p.id] || 0);
+      if (n > 0) m.set(p.id, n);
     }
+    return m;
+  }, [productosActivos, enPedidoPorNombre, borrador]);
 
-    const extras = calcularExtras(prodSel);
-    const itemNombre = prodSel.nombre;
-    const itemCant = cantidad;
-    const notaTexto = notaItem.trim() || null;
-
-    startTransition(async () => {
-      const res = await agregarItemAPedido({
-        pedidoId: pedidoActual?.id ?? null,
-        mesaId: esLlevar ? null : (mesaCabeza?.id ?? null),
-        clienteNombre: esLlevar
-          ? clienteLlevar.trim() || "Cliente Llevar"
-          : null,
-        menuItemId: prodSel.id,
-        cantidad: itemCant,
-        personalizaciones: extras,
-        notasItem: notaTexto,
-        marcarOcupadaAlMandar: false,
+  const lineas = useMemo<Linea[]>(() => {
+    const guardadas: Linea[] = itemsMostrados.map((it) => ({
+      key: it.id,
+      nombre: it.nombre_item,
+      cantidad: Number(it.cantidad || 1),
+      subtotal: Number(it.subtotal || 0),
+      nota: it.notas_item,
+      item: it,
+      prodId: porNombre.get(norm(it.nombre_item))?.id,
+      enviado: enviados.has(it.id),
+    }));
+    const nuevas: Linea[] = [];
+    for (const [id, n] of Object.entries(borrador)) {
+      const prod = porId.get(id);
+      if (!prod || n <= 0) continue;
+      nuevas.push({
+        key: `n:${id}`,
+        nombre: prod.nombre,
+        cantidad: n,
+        subtotal: Number(prod.precio_base || 0) * n,
+        prodId: id,
+        nuevo: true,
       });
-
-      if (res?.error) {
-        notificar("error", res.error);
-        return;
-      }
-
-      if (esLlevar && res?.pedidoId) setPedidoLlevarId(res.pedidoId);
-
-      setProdSel(null);
-      setComandaBloqueada(false);
-      notificar(
-        "ok",
-        `Añadido: ${itemCant}× ${itemNombre}. Toca "Mandar comanda" para imprimir y ocupar mesa.`,
-      );
-      if (onPedidoActualizado) await onPedidoActualizado();
-      router.refresh();
-    });
-  }
-
-  async function handleMandarComandaCompleta() {
-    if (itemsMostrados.length === 0) {
-      notificar("error", "Añade al menos un producto antes de mandar comanda.");
-      return;
     }
-    if (mandandoComanda || isPending || comandaBloqueada) return;
+    return [...guardadas, ...nuevas];
+  }, [itemsMostrados, borrador, porId, porNombre, enviados]);
 
-    const destinoNombre = esLlevar
-      ? clienteLlevar.trim() || "Para llevar"
-      : mesaCabeza?.nombre || `Mesa ${mesaCabeza?.numero ?? ""}`;
+  const totalProductos = lineas.reduce((s, l) => s + l.cantidad, 0);
+  const unidadesBorrador = Object.values(borrador).reduce((s, n) => s + n, 0);
+  const unidadesGuardadasSinEnviar = itemsMostrados
+    .filter((it) => !enviados.has(it.id))
+    .reduce((s, it) => s + Number(it.cantidad || 1), 0);
+  const porMandar = unidadesBorrador + unidadesGuardadasSinEnviar;
 
-    setMandandoComanda(true);
-    setAvisoLocal(null);
-
-    try {
-      if (!esLlevar && mesaCabeza?.id) {
-        const resMesa = await marcarMesaOcupadaPorComanda(mesaCabeza.id);
-        if (resMesa?.error) {
-          notificar("error", resMesa.error);
-          return;
-        }
-      }
-
-      let impresionOk = false;
-      try {
-        const respPrint = await fetch("/api/imprimir/cocina", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            pedidoId: pedidoActual?.id ?? null,
-            mesaId: mesaCabeza?.id ?? null,
-            mesero: nombreMeseroActual,
-            destino: destinoNombre,
-            items: itemsMostrados.map((it) => ({
-              id: it.id,
-              nombre: it.nombre_item,
-              cantidad: it.cantidad,
-              notas: it.notas_item,
-            })),
-          }),
-        });
-        impresionOk = respPrint.ok;
-
-        if (respPrint.ok) {
-          const contentType = respPrint.headers.get("content-type") || "";
-          if (contentType.includes("application/pdf")) {
-            const blob = await respPrint.blob();
-            const pdfUrl = URL.createObjectURL(blob);
-            window.open(pdfUrl, "_blank", "noopener,noreferrer");
-          }
-        }
-      } catch {
-        impresionOk = false;
-      }
-
-      const horaEnvio = formatHoraBO(new Date(), true);
-      setUltimoEnvioHora(horaEnvio);
-      setComandaBloqueada(true);
-
-      if (onPedidoActualizado) {
-        await onPedidoActualizado();
-      }
-      router.refresh();
-
-      if (impresionOk) {
-        notificar(
-          "ok",
-          `Comanda enviada ${horaEnvio} · En preparación (PDF generado). Mesa marcada como ocupada.`,
-        );
-      } else {
-        notificar(
-          "alerta",
-          `Comanda enviada ${horaEnvio} · En preparación. Mesa ocupada (revisa /api/imprimir/cocina si esperabas PDF).`,
-        );
-      }
-    } finally {
-      setMandandoComanda(false);
-    }
-  }
-
-  async function handleQuitarItem(detalleId: string, nombreItem: string) {
-    if (procesandoItemIds.includes(detalleId)) return;
-
-    setProcesandoItemIds((prev) => [...prev, detalleId]);
-    if (itemCambiandoId === detalleId) {
-      setItemCambiandoId(null);
-      setReemplazoMenuItemId("");
-    }
-
-    const res = await eliminarItemPedido(detalleId);
-
-    if (res?.error) {
-      setProcesandoItemIds((prev) => prev.filter((id) => id !== detalleId));
-      notificar("error", res.error);
-      return;
-    }
-
-    if (onPedidoActualizado) {
-      await onPedidoActualizado();
-    }
-
-    setProcesandoItemIds((prev) => prev.filter((id) => id !== detalleId));
-    notificar("ok", `Quitado: ${nombreItem}`);
-    router.refresh();
-  }
-
-  async function handleConfirmarCambioItem(itemActual: ItemPedidoComanda) {
-    const prodReemplazo = productos.find(
-      (p) => p.id === reemplazoMenuItemId && p.activo !== false,
-    );
-    if (!prodReemplazo || procesandoItemIds.includes(itemActual.id)) return;
-
-    const cantidadBase = Math.max(1, Number(itemActual.cantidad || 1));
-    const notaNueva = notaReemplazo.trim() || undefined;
-
-    setProcesandoItemIds((prev) => [...prev, itemActual.id]);
-
-    const res = await cambiarItemPedido({
-      detalleId: itemActual.id,
-      nuevoMenuItemId: prodReemplazo.id,
-      cantidad: cantidadBase,
-      notasItem: notaNueva,
-    });
-
-    if (res?.error) {
-      setProcesandoItemIds((prev) => prev.filter((id) => id !== itemActual.id));
-      notificar("error", res.error);
-      return;
-    }
-
-    setItemCambiandoId(null);
-    setReemplazoMenuItemId("");
-    setNotaReemplazo("");
-    setComandaBloqueada(false);
-
-    if (onPedidoActualizado) {
-      await onPedidoActualizado();
-    }
-
-    setProcesandoItemIds((prev) => prev.filter((id) => id !== itemActual.id));
-    notificar(
-      "ok",
-      `Cambiado a ${prodReemplazo.nombre}. Ya puedes volver a mandar comanda.`,
-    );
-    router.refresh();
-  }
-
-  function handleUnirMesa() {
-    if (!mesaCabeza || !mesaParaUnirId) return;
-    startTransition(async () => {
-      const res = await unirMesas(mesaCabeza.id, mesaParaUnirId);
-      if (res?.error) {
-        notificar("error", res.error);
-        return;
-      }
-      setMesaParaUnirId("");
-      notificar("ok", "Mesa unida al grupo.");
-      if (onPedidoActualizado) await onPedidoActualizado();
-      router.refresh();
-    });
-  }
-
-  function handleSepararMesas() {
-    if (!mesaCabeza) return;
-    startTransition(async () => {
-      const res = await separarMesas(mesaCabeza.id);
-      if (res?.error) {
-        notificar("error", res.error);
-        return;
-      }
-      notificar("ok", "Mesas unidas separadas.");
-      if (onPedidoActualizado) await onPedidoActualizado();
-      router.refresh();
-    });
-  }
-
-  const productosVisibles = productos.filter((p) => {
-    if (p.activo === false) return false;
-    const okCat = catFiltro === "Todas" || p.categoria === catFiltro;
-    const q = busqueda.trim().toLowerCase();
-    const okQ = !q || p.nombre.toLowerCase().includes(q);
-    return okCat && okQ;
-  });
-
-  const productosActivos = productos.filter((p) => p.activo !== false);
-
-  const precioLineaEstimado = prodSel
-    ? (Number(prodSel.precio_base || 0) +
-        calcularExtras(prodSel).reduce(
-          (s, e) => s + Number(e.extraBs || 0),
-          0,
-        )) *
-      cantidad
-    : 0;
+  const totalGuardado = Number(
+    pedidoActual?.total ??
+      itemsMostrados.reduce((s, it) => s + Number(it.subtotal || 0), 0),
+  );
+  const totalBorrador = lineas
+    .filter((l) => l.nuevo)
+    .reduce((s, l) => s + l.subtotal, 0);
+  const totalAcumulado = totalGuardado + totalBorrador;
 
   const etiquetaGrupo =
     mesaCabeza && mesasUnidasACabeza.length > 0
@@ -510,105 +481,482 @@ export function ModalMenuComanda({
         ? mesaCabeza.nombre || `Mesa ${mesaCabeza.numero}`
         : "";
 
-  const totalAcumulado = Number(
-    pedidoActual?.total ??
-      itemsMostrados.reduce((s, it) => s + Number(it.subtotal || 0), 0),
+  const productosVisibles = useMemo(() => {
+    const q = norm(busqueda);
+    return productosActivos.filter((p) => {
+      const okCat = catFiltro === "Todas" || p.categoria === catFiltro;
+      return okCat && (!q || p.nombre.toLowerCase().includes(q));
+    });
+  }, [productosActivos, catFiltro, busqueda]);
+
+  // Última foto de los datos, para usarla dentro de acciones asíncronas
+  const ctx = useRef({
+    esLlevar,
+    clave,
+    mesaCabeza,
+    pedidoActual,
+    clienteLlevar,
+    itemsMostrados,
+    enviados,
+    nombreMeseroActual,
+  });
+  ctx.current = {
+    esLlevar,
+    clave,
+    mesaCabeza,
+    pedidoActual,
+    clienteLlevar,
+    itemsMostrados,
+    enviados,
+    nombreMeseroActual,
+  };
+
+  /* ---------- avisos ---------- */
+
+  const notificar = useCallback((tipo: Aviso["tipo"], texto: string) => {
+    setAviso({ tipo, texto });
+    onNotificarRef.current?.({ tipo, texto });
+  }, []);
+
+  useEffect(() => {
+    if (!aviso) return;
+    const t = setTimeout(
+      () => setAviso(null),
+      aviso.tipo === "error" ? 6000 : 3200,
+    );
+    return () => clearTimeout(t);
+  }, [aviso]);
+
+  /* ---------- efectos ---------- */
+
+  // Recordar si prefiere fotos o lista
+  useEffect(() => {
+    try {
+      const v = localStorage.getItem(CLAVE_VISTA);
+      if (v === "fotos" || v === "lista") setVista(v);
+    } catch {
+      /* sin almacenamiento: no pasa nada */
+    }
+  }, []);
+
+  function cambiarVista() {
+    const sig: Vista = vista === "fotos" ? "lista" : "fotos";
+    setVista(sig);
+    try {
+      localStorage.setItem(CLAVE_VISTA, sig);
+    } catch {
+      /* no pasa nada */
+    }
+  }
+
+  // Al cambiar de mesa / modo llevar: limpiar lo de pantalla (los borradores se conservan)
+  useEffect(() => {
+    setEnviados(new Set());
+    marcadoRef.current = new Set();
+    setUltimoEnvioHora(null);
+    setPedidoLlevarId(null);
+    setMesaParaUnirId("");
+    setBusqueda("");
+    setCatFiltro("Todas");
+    setVerPedido(false);
+    setConfirmarSalida(false);
+    setClienteLlevar("");
+    setAviso(null);
+  }, [mesaActiva?.id, esLlevar]);
+
+  useEffect(() => {
+    if (!abierto) {
+      setVerPedido(false);
+      setConfirmarSalida(false);
+      setAviso(null);
+    }
+  }, [abierto]);
+
+  // Un pedido que ya estaba en cocina al abrir: sus ítems cuentan como enviados
+  useEffect(() => {
+    if (!pedidoActual || pedidoActual.estado !== "en_cocina") return;
+    if (marcadoRef.current.has(pedidoActual.id)) return;
+    marcadoRef.current.add(pedidoActual.id);
+    const ids = pedidoActual.items.map((i) => i.id);
+    setEnviados((prev) => new Set([...prev, ...ids]));
+  }, [pedidoActual]);
+
+  // Avisar si intenta cerrar la pestaña con productos sin mandar
+  const hayBorradores = Object.values(borradores).some(
+    (b) => Object.keys(b).length > 0,
+  );
+  useEffect(() => {
+    if (!hayBorradores) return;
+    const f = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", f);
+    return () => window.removeEventListener("beforeunload", f);
+  }, [hayBorradores]);
+
+  /* ---------- acciones del borrador (instantáneas, sin servidor) ---------- */
+
+  function sumar(id: string) {
+    const prod = porId.get(id);
+    if (!prod) return;
+    if (!esLlevar && !mesaCabeza) return;
+
+    if (prod.controlar_stock) {
+      const ya =
+        (enPedidoPorNombre.get(norm(prod.nombre)) || 0) + (borrador[id] || 0);
+      if (ya >= Number(prod.stock_actual ?? 0)) {
+        notificar(
+          "alerta",
+          Number(prod.stock_actual ?? 0) <= 0
+            ? `"${prod.nombre}" está agotado.`
+            : `Solo quedan ${Number(prod.stock_actual)} de "${prod.nombre}".`,
+        );
+        return;
+      }
+    }
+
+    const k = clave;
+    setBorradores((prev) => {
+      const actual = prev[k] ?? {};
+      return { ...prev, [k]: { ...actual, [id]: (actual[id] || 0) + 1 } };
+    });
+    try {
+      navigator.vibrate?.(8);
+    } catch {
+      /* no pasa nada */
+    }
+  }
+
+  function restar(id: string) {
+    const k = clave;
+    setBorradores((prev) => {
+      const actual = prev[k];
+      if (!actual || !actual[id]) return prev;
+      const sig = { ...actual };
+      if (sig[id] > 1) sig[id] -= 1;
+      else delete sig[id];
+      return { ...prev, [k]: sig };
+    });
+  }
+
+  const accionesRef = useRef({ sumar, restar });
+  accionesRef.current = { sumar, restar };
+  const onSumar = useCallback(
+    (id: string) => accionesRef.current.sumar(id),
+    [],
+  );
+  const onRestar = useCallback(
+    (id: string) => accionesRef.current.restar(id),
+    [],
   );
 
-  const ocupadaOcupado = mandandoComanda || isPending;
+  /* ---------- acciones con servidor (solo al mandar / quitar guardados) ---------- */
+
+  async function quitarLineaGuardada(it: ItemPedidoComanda) {
+    if (procesandoIds.includes(it.id)) return;
+    setProcesandoIds((p) => [...p, it.id]);
+    try {
+      const res = await eliminarItemPedido(it.id);
+      if (res?.error) {
+        notificar("error", res.error);
+        return;
+      }
+      await onActualizadoRef.current?.();
+      router.refresh();
+    } finally {
+      setProcesandoIds((p) => p.filter((x) => x !== it.id));
+    }
+  }
+
+  async function mandarComanda() {
+    if (mandando || porMandar === 0) return;
+    setMandando(true);
+    setAviso(null);
+
+    const claveEnvio = clave;
+    const lote = Object.entries(borrador);
+    const llevar = esLlevar;
+    const mesaId = mesaCabeza?.id ?? null;
+    const cliente = clienteLlevar.trim() || null;
+
+    try {
+      /* 1) Guardar el borrador. La primera línea va sola (crea el pedido) y
+            las demás en paralelo, con el pedido ya creado. */
+      const guardados: Borrador = {};
+      const fallos: string[] = [];
+      let pedidoId = pedidoActual?.id ?? null;
+
+      const alta = async (prodId: string, cant: number, pid: string | null) => {
+        try {
+          const res = await agregarItemAPedido({
+            pedidoId: pid,
+            mesaId: llevar ? null : mesaId,
+            clienteNombre: llevar ? cliente || "Cliente Llevar" : null,
+            menuItemId: prodId,
+            cantidad: cant,
+            personalizaciones: [],
+            notasItem: null,
+            marcarOcupadaAlMandar: false,
+          });
+          if (res?.error) {
+            fallos.push(
+              `${porId.get(prodId)?.nombre ?? "Producto"}: ${res.error}`,
+            );
+            return null;
+          }
+          guardados[prodId] = cant;
+          return res?.pedidoId ?? pid;
+        } catch {
+          fallos.push(
+            `${porId.get(prodId)?.nombre ?? "Producto"}: sin conexión`,
+          );
+          return null;
+        }
+      };
+
+      let i = 0;
+      // Hasta tener un pedido con id, de uno en uno (evita pedidos duplicados)
+      while (i < lote.length && !pedidoId) {
+        const r = await alta(lote[i][0], lote[i][1], null);
+        if (r) {
+          pedidoId = r;
+          if (llevar) setPedidoLlevarId(r);
+        }
+        i++;
+      }
+      if (i < lote.length) {
+        await Promise.all(
+          lote.slice(i).map(([prodId, cant]) => alta(prodId, cant, pedidoId)),
+        );
+      }
+
+      // Quitar del borrador lo que sí se guardó (lo que falló se queda)
+      if (Object.keys(guardados).length > 0) {
+        setBorradores((prev) => {
+          const actual = { ...(prev[claveEnvio] ?? {}) };
+          for (const [id, n] of Object.entries(guardados)) {
+            const resto = (actual[id] || 0) - n;
+            if (resto > 0) actual[id] = resto;
+            else delete actual[id];
+          }
+          return { ...prev, [claveEnvio]: actual };
+        });
+      }
+      if (fallos.length > 0) notificar("error", fallos.join(" · "));
+      if (
+        Object.keys(guardados).length === 0 &&
+        unidadesGuardadasSinEnviar === 0
+      ) {
+        return;
+      }
+
+      /* 2) Marcar mesa ocupada y refrescar, al mismo tiempo */
+      const tareas: Promise<unknown>[] = [
+        Promise.resolve(onActualizadoRef.current?.()).then(() => {
+          router.refresh();
+        }),
+      ];
+      if (!llevar && mesaId && mesaCabeza?.estado !== "ocupada") {
+        tareas.push(
+          marcarMesaOcupadaPorComanda(mesaId).then((r) => {
+            if (r?.error) fallos.push(r.error);
+          }),
+        );
+      }
+      await Promise.all(tareas);
+      await new Promise((r) => setTimeout(r, 120));
+
+      /* 3) Imprimir solo lo que no se había mandado */
+      const c = ctx.current;
+      const nuevos = c.itemsMostrados.filter((it) => !c.enviados.has(it.id));
+      if (nuevos.length === 0) {
+        notificar("alerta", "Se guardó, pero no aparece en el pedido. Revisa.");
+        return;
+      }
+
+      const destino = llevar
+        ? cliente || "Para llevar"
+        : c.mesaCabeza?.nombre || `Mesa ${c.mesaCabeza?.numero ?? ""}`;
+
+      let impresionOk = false;
+      try {
+        const resp = await fetch("/api/imprimir/cocina", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pedidoId: c.pedidoActual?.id ?? pedidoId,
+            mesaId: c.mesaCabeza?.id ?? null,
+            mesero: c.nombreMeseroActual,
+            destino,
+            items: nuevos.map((it) => ({
+              id: it.id,
+              nombre: it.nombre_item,
+              cantidad: it.cantidad,
+              notas: it.notas_item,
+            })),
+          }),
+        });
+        impresionOk = resp.ok;
+        if (resp.ok) {
+          const tipo = resp.headers.get("content-type") || "";
+          if (tipo.includes("application/pdf")) {
+            const blob = await resp.blob();
+            window.open(
+              URL.createObjectURL(blob),
+              "_blank",
+              "noopener,noreferrer",
+            );
+          }
+        }
+      } catch {
+        impresionOk = false;
+      }
+
+      const hora = formatHoraBO(new Date(), true);
+      setUltimoEnvioHora(hora);
+      if (c.pedidoActual?.id) marcadoRef.current.add(c.pedidoActual.id);
+      setEnviados((prev) => new Set([...prev, ...nuevos.map((x) => x.id)]));
+
+      const unidades = nuevos.reduce((s, x) => s + Number(x.cantidad || 1), 0);
+      notificar(
+        impresionOk ? "ok" : "alerta",
+        impresionOk
+          ? `Comanda enviada ${hora} · ${unidades} ${unidades === 1 ? "producto" : "productos"} a cocina.`
+          : `Comanda enviada ${hora}. No se pudo imprimir: revisa /api/imprimir/cocina.`,
+      );
+    } finally {
+      setMandando(false);
+    }
+  }
+
+  async function unir() {
+    if (!mesaCabeza || !mesaParaUnirId || trabajando) return;
+    setTrabajando(true);
+    try {
+      const res = await unirMesas(mesaCabeza.id, mesaParaUnirId);
+      if (res?.error) {
+        notificar("error", res.error);
+        return;
+      }
+      setMesaParaUnirId("");
+      notificar("ok", "Mesa unida al grupo.");
+      await onActualizadoRef.current?.();
+      router.refresh();
+    } finally {
+      setTrabajando(false);
+    }
+  }
+
+  async function separar() {
+    if (!mesaCabeza || trabajando) return;
+    setTrabajando(true);
+    try {
+      const res = await separarMesas(mesaCabeza.id);
+      if (res?.error) {
+        notificar("error", res.error);
+        return;
+      }
+      notificar("ok", "Mesas separadas.");
+      await onActualizadoRef.current?.();
+      router.refresh();
+    } finally {
+      setTrabajando(false);
+    }
+  }
+
+  function enterEnBusqueda() {
+    const primero = productosVisibles[0];
+    if (!primero) return;
+    if (
+      Boolean(primero.controlar_stock) &&
+      Number(primero.stock_actual ?? 0) <= 0
+    )
+      return;
+    sumar(primero.id);
+    setBusqueda("");
+  }
+
+  function pedirCerrar() {
+    if (unidadesBorrador > 0) {
+      setConfirmarSalida(true);
+      return;
+    }
+    setVerPedido(false);
+    onCerrar();
+  }
+
+  function descartarYSalir() {
+    setBorradores((prev) => {
+      const sig = { ...prev };
+      delete sig[clave];
+      return sig;
+    });
+    setConfirmarSalida(false);
+    setVerPedido(false);
+    onCerrar();
+  }
+
+  if (!abierto) return null;
+
+  /* ---------- pedazos de pantalla ---------- */
+
+  const botonMandarTexto = mandando
+    ? "Mandando…"
+    : porMandar > 0
+      ? `📤 Mandar ${porMandar} ${porMandar === 1 ? "producto" : "productos"}`
+      : ultimoEnvioHora
+        ? `✓ Enviada ${ultimoEnvioHora}`
+        : "Añade productos";
+
+  const mandarDeshabilitado = mandando || porMandar === 0;
 
   const ticket = (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center justify-between px-4 pb-2 pt-4">
-        <div>
-          <h4 className="text-sm font-extrabold text-white">Pedido actual</h4>
-          <p className="text-[11px] text-stone-400">
-            {ultimoEnvioHora
-              ? `Comanda enviada ${ultimoEnvioHora}`
-              : pedidoActual?.created_at
-                ? `Desde las ${formatHoraBO(pedidoActual.created_at, false)}`
-                : "Aún sin productos"}
+      <div className="flex items-center gap-2 border-b border-white/[0.07] px-3 py-2.5">
+        <button
+          type="button"
+          onClick={() => setVerPedido(false)}
+          className="flex h-10 items-center gap-1 rounded-xl bg-white/10 px-3 text-xs font-extrabold text-white active:scale-95 lg:hidden"
+        >
+          ← Menú
+        </button>
+        <div className="min-w-0 flex-1">
+          <h4 className="text-sm font-extrabold text-white">Pedido</h4>
+          <p className="truncate text-[11px] text-stone-400">
+            {nombreMeseroActual}
+            {ultimoEnvioHora ? ` · enviado ${ultimoEnvioHora}` : ""}
           </p>
         </div>
-        {pedidoActual && (
-          <span
-            className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
-              estaEnPreparacion
-                ? "bg-amber-400/15 text-amber-300"
-                : ESTADO_PEDIDO[pedidoActual.estado]?.clase ||
-                  "bg-sky-400/15 text-sky-300"
-            }`}
-          >
-            {estaEnPreparacion
-              ? "En preparación"
-              : ESTADO_PEDIDO[pedidoActual.estado]?.texto || "Abierto"}
-          </span>
-        )}
+        <span className="rounded-full bg-amber-400/15 px-2.5 py-1 text-[11px] font-bold tabular-nums text-amber-300">
+          {totalProductos} {totalProductos === 1 ? "producto" : "productos"}
+        </span>
       </div>
 
-      {avisoLocal && (
-        <div className="px-4 pb-2">
-          <div
-            className={`rounded-xl border px-3 py-2 text-xs font-bold ${
-              avisoLocal.tipo === "error"
-                ? "border-rose-400/30 bg-rose-500/15 text-rose-200"
-                : avisoLocal.tipo === "alerta"
-                  ? "border-amber-400/35 bg-amber-400/15 text-amber-200"
-                  : "border-emerald-400/35 bg-emerald-400/15 text-emerald-200"
-            }`}
-          >
-            {avisoLocal.texto}
-          </div>
-        </div>
-      )}
-
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 pb-3">
-        {esLlevar && !pedidoActual && (
-          <input
-            value={clienteLlevar}
-            onChange={(e) => setClienteLlevar(e.target.value)}
-            placeholder="Nombre o referencia (opcional)"
-            className="w-full rounded-xl border border-white/10 bg-stone-950 px-3.5 py-3 text-sm text-white placeholder:text-stone-500 focus:border-amber-400/60 focus:outline-none"
-          />
-        )}
-
-        {pedidoActual && (
-          <div className="space-y-1 rounded-xl border border-white/10 bg-stone-950 p-2.5">
-            <label className="block text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
-              Mesero a cargo
-            </label>
-            <p className="rounded-lg border border-white/5 bg-stone-900 px-2.5 py-1.5 text-xs font-bold text-stone-200">
-              {nombreMeseroActual}
-            </p>
-          </div>
-        )}
-
-        {!esLlevar && mesaCabeza && (
-          <div className="space-y-2 rounded-xl border border-white/10 bg-stone-950 p-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
-                Grupo ({1 + mesasUnidasACabeza.length} mesas)
-              </p>
-              {mesasUnidasACabeza.length > 0 && (
-                <button
-                  type="button"
-                  disabled={ocupadaOcupado}
-                  onClick={handleSepararMesas}
-                  className="rounded-lg bg-amber-400/20 px-2 py-0.5 text-[11px] font-bold text-amber-200 hover:bg-amber-400/30"
-                >
-                  Separar
-                </button>
-              )}
-            </div>
-
+      {!esLlevar && mesaCabeza && (
+        <details className="border-b border-white/[0.07] px-3 py-2 text-xs">
+          <summary className="cursor-pointer select-none font-bold text-stone-300">
+            🔗 Mesas del grupo ({1 + mesasUnidasACabeza.length})
+          </summary>
+          <div className="mt-2 space-y-2">
+            {mesasUnidasACabeza.length > 0 && (
+              <button
+                type="button"
+                disabled={trabajando}
+                onClick={separar}
+                className="w-full rounded-lg bg-amber-400/20 px-2 py-2 text-[11px] font-bold text-amber-200 disabled:opacity-50"
+              >
+                Separar mesas
+              </button>
+            )}
             {mesasDisponiblesParaUnir.length > 0 && (
               <div className="flex gap-1.5">
                 <select
                   value={mesaParaUnirId}
                   onChange={(e) => setMesaParaUnirId(e.target.value)}
-                  className="min-w-0 flex-1 rounded-lg border border-white/10 bg-stone-900 px-2 py-1.5 text-xs text-white"
+                  className="min-w-0 flex-1 rounded-lg border border-white/10 bg-stone-900 px-2 py-2 text-xs text-white"
                 >
-                  <option value="">+ Sumar mesa libre...</option>
+                  <option value="">+ Sumar mesa libre…</option>
                   {mesasDisponiblesParaUnir.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.nombre || `Mesa ${m.numero}`} ({m.zona})
@@ -617,122 +965,125 @@ export function ModalMenuComanda({
                 </select>
                 <button
                   type="button"
-                  disabled={ocupadaOcupado || !mesaParaUnirId}
-                  onClick={handleUnirMesa}
-                  className="shrink-0 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-black text-stone-950 disabled:opacity-40"
+                  disabled={trabajando || !mesaParaUnirId}
+                  onClick={unir}
+                  className="shrink-0 rounded-lg bg-amber-400 px-3 text-xs font-black text-stone-950 disabled:opacity-40"
                 >
                   Unir
                 </button>
               </div>
             )}
           </div>
+        </details>
+      )}
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+        {esLlevar && !pedidoActual && (
+          <input
+            value={clienteLlevar}
+            onChange={(e) => setClienteLlevar(e.target.value)}
+            placeholder="Nombre del cliente (opcional)"
+            className="mb-2 w-full rounded-xl border border-white/10 bg-stone-950 px-3.5 py-3 text-base text-white placeholder:text-stone-500 focus:border-amber-400/60 focus:outline-none sm:text-sm"
+          />
         )}
 
-        {itemsMostrados.length === 0 ? (
+        {lineas.length === 0 ? (
           <div className="grid place-items-center rounded-2xl border border-dashed border-white/10 px-4 py-10 text-center">
-            <span className="text-3xl">🧾</span>
+            <span className="text-3xl">👆</span>
             <p className="mt-2 text-sm font-bold text-stone-200">
-              Todavía no hay nada pedido
+              Toca un producto para añadirlo
             </p>
             <p className="mt-0.5 text-xs text-stone-500">
-              Añade productos del menú y luego mándalos a cocina.
+              Cada toque suma uno. Se guarda al mandar.
             </p>
           </div>
         ) : (
           <ul className="divide-y divide-white/[0.06]">
-            {itemsMostrados.map((it) => {
-              const estaProcesando = procesandoItemIds.includes(it.id);
-              const estaCambiando = itemCambiandoId === it.id;
+            {lineas.map((l) => {
+              const prod = l.prodId ? porId.get(l.prodId) : undefined;
+              const ocupado = l.item
+                ? procesandoIds.includes(l.item.id)
+                : false;
               return (
-                <li key={it.id} className="space-y-1.5 py-2.5">
-                  <div className="flex items-start gap-2.5">
-                    <span className="grid h-7 min-w-7 place-items-center rounded-lg bg-amber-400/15 px-1.5 text-xs font-black text-amber-300">
-                      {it.cantidad}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <p className="text-sm font-semibold leading-snug text-white">
-                          {it.nombre_item}
-                        </p>
-                        {estaEnPreparacion && (
-                          <span className="rounded-md bg-amber-400/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
-                            En preparación
-                          </span>
-                        )}
-                      </div>
-                      {it.notas_item && (
-                        <p className="mt-0.5 text-[11px] text-amber-300/80">
-                          {it.notas_item}
-                        </p>
-                      )}
-                    </div>
-                    <span className="text-xs font-bold tabular-nums text-stone-200">
-                      Bs {Number(it.subtotal).toFixed(2)}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-2 pl-9">
-                    <button
-                      type="button"
-                      disabled={estaProcesando || ocupadaOcupado}
-                      onClick={() => {
-                        if (estaCambiando) {
-                          setItemCambiandoId(null);
-                          setReemplazoMenuItemId("");
-                        } else {
-                          setItemCambiandoId(it.id);
-                          setReemplazoMenuItemId("");
-                          setNotaReemplazo(it.notas_item || "");
-                          setComandaBloqueada(false);
-                        }
-                      }}
-                      className="rounded-lg border border-amber-400/35 bg-amber-400/10 px-2 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-400/20 disabled:opacity-50"
-                    >
-                      {estaCambiando ? "Cancelar" : "Cambiar"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={estaProcesando || ocupadaOcupado}
-                      onClick={() => handleQuitarItem(it.id, it.nombre_item)}
-                      className="rounded-lg border border-rose-400/35 bg-rose-500/10 px-2 py-1 text-[11px] font-bold text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
-                    >
-                      {estaProcesando ? "Quitando..." : "Quitar"}
-                    </button>
-                  </div>
-
-                  {estaCambiando && !estaProcesando && (
-                    <div className="ml-9 space-y-1.5 rounded-xl border border-white/10 bg-stone-950 p-2">
-                      <select
-                        value={reemplazoMenuItemId}
-                        onChange={(e) => setReemplazoMenuItemId(e.target.value)}
-                        className="w-full rounded-lg border border-white/10 bg-stone-900 px-2 py-1.5 text-xs text-white"
-                      >
-                        <option value="">
-                          Cambiar por (soda, pique, plato)...
-                        </option>
-                        {productosActivos.map((op) => (
-                          <option key={op.id} value={op.id}>
-                            {op.nombre} (Bs{" "}
-                            {Number(op.precio_base || 0).toFixed(2)})
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        value={notaReemplazo}
-                        onChange={(e) => setNotaReemplazo(e.target.value)}
-                        placeholder="Nota del cambio (opcional)"
-                        className="w-full rounded-lg border border-white/10 bg-stone-900 px-2 py-1.5 text-xs text-white"
+                <li
+                  key={l.key}
+                  className={`flex items-center gap-2.5 py-2 ${
+                    ocupado ? "opacity-50" : ""
+                  }`}
+                >
+                  <div className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-lg bg-stone-800 text-lg">
+                    {prod?.imagen_url ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={urlMini(prod.imagen_url, 120)}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        className="h-full w-full object-cover"
                       />
+                    ) : (
+                      (prod && emojiCategoria.get(prod.categoria)) || "🍽️"
+                    )}
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[13px] font-bold text-white">
+                      {l.nombre}
+                    </p>
+                    <p className="flex items-center gap-1.5 text-[11px] tabular-nums text-stone-400">
+                      {fmtBs(l.subtotal)}
+                      {l.enviado && (
+                        <span className="font-bold text-emerald-300">
+                          ✓ enviado
+                        </span>
+                      )}
+                      {l.nuevo && (
+                        <span className="rounded bg-amber-400/20 px-1 font-bold text-amber-300">
+                          nuevo
+                        </span>
+                      )}
+                    </p>
+                    {l.nota && (
+                      <p className="truncate text-[11px] text-amber-300/80">
+                        {l.nota}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1">
+                    {l.nuevo ? (
                       <button
                         type="button"
-                        disabled={!reemplazoMenuItemId || ocupadaOcupado}
-                        onClick={() => handleConfirmarCambioItem(it)}
-                        className="w-full rounded-lg bg-emerald-400 py-1.5 text-xs font-black text-stone-950 disabled:opacity-40"
+                        aria-label="Menos"
+                        onClick={() => l.prodId && restar(l.prodId)}
+                        className="grid h-9 w-9 place-items-center rounded-lg bg-white/10 text-lg font-black text-white active:scale-90"
                       >
-                        Guardar cambio
+                        {l.cantidad <= 1 ? "🗑" : "−"}
                       </button>
-                    </div>
-                  )}
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={ocupado}
+                        aria-label="Quitar del pedido"
+                        onClick={() => l.item && quitarLineaGuardada(l.item)}
+                        className="grid h-9 w-9 place-items-center rounded-lg bg-rose-500/15 text-base active:scale-90 disabled:opacity-40"
+                      >
+                        🗑
+                      </button>
+                    )}
+                    <span className="w-6 text-center text-sm font-black tabular-nums text-white">
+                      {l.cantidad}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={ocupado || !l.prodId}
+                      aria-label="Más"
+                      onClick={() => l.prodId && sumar(l.prodId)}
+                      className="grid h-9 w-9 place-items-center rounded-lg bg-amber-400 text-lg font-black text-stone-950 active:scale-90 disabled:opacity-30"
+                    >
+                      +
+                    </button>
+                  </div>
                 </li>
               );
             })}
@@ -740,316 +1091,52 @@ export function ModalMenuComanda({
         )}
       </div>
 
-      {itemsMostrados.length > 0 && (
-        <div className="space-y-3 border-t border-white/[0.08] bg-stone-950/70 p-4">
-          <div className="flex items-center justify-between text-xs font-semibold text-stone-400">
-            <span>Cuenta actual ({totalItemsPedido} ítems)</span>
-            <span>La cobra caja al final</span>
-          </div>
-          <div className="flex items-end justify-between">
-            <span className="text-xs font-bold text-stone-300">
-              Total acumulado
-            </span>
-            <span className="text-xl font-black tabular-nums text-emerald-300">
-              Bs {totalAcumulado.toFixed(2)}
-            </span>
-          </div>
-          <button
-            type="button"
-            disabled={ocupadaOcupado || comandaBloqueada}
-            onClick={handleMandarComandaCompleta}
-            className="w-full rounded-2xl bg-emerald-400 py-3 text-sm font-black text-stone-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-300 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-stone-700 disabled:text-stone-400 disabled:shadow-none"
-          >
-            {mandandoComanda || isPending
-              ? "Mandando e imprimiendo..."
-              : comandaBloqueada
-                ? `✓ Comanda enviada ${ultimoEnvioHora ?? ""}`
-                : "📤 Mandar comanda a cocina"}
-          </button>
-        </div>
-      )}
-    </div>
-  );
-
-  const menu = prodSel ? (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-3 border-b border-white/[0.07] px-4 py-3">
-        <button
-          type="button"
-          onClick={() => setProdSel(null)}
-          className="grid h-10 w-10 place-items-center rounded-xl bg-white/10 text-base font-bold text-white transition active:scale-90"
-          aria-label="Volver al menú"
-        >
-          ←
-        </button>
-        <div className="min-w-0">
-          <p className="truncate text-base font-extrabold text-white">
-            {prodSel.nombre}
-          </p>
-          <p className="text-xs tabular-nums text-stone-400">
-            Bs {Number(prodSel.precio_base).toFixed(2)} · {prodSel.categoria}
-          </p>
-        </div>
-      </div>
-
-      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
-        {(prodSel.personalizacion ?? []).map((g) => (
-          <div key={g.titulo} className="space-y-2">
-            <p className="text-sm font-extrabold text-amber-300">
-              {g.titulo}
-              <span className="ml-2 text-[11px] font-medium text-stone-500">
-                {g.tipo === "radio" ? "Elige una" : "Elige las que quieras"}
-              </span>
-            </p>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {g.tipo === "radio"
-                ? g.opciones.map((op) => {
-                    const activo = radioSel[g.titulo] === op.nombre;
-                    return (
-                      <label
-                        key={op.nombre}
-                        className={`flex cursor-pointer items-center gap-3 rounded-xl border px-3.5 py-3 text-sm transition active:scale-[0.98] ${
-                          activo
-                            ? "border-amber-400 bg-amber-400/10 text-white"
-                            : "border-white/10 bg-stone-950 text-stone-300 hover:border-white/25"
-                        }`}
-                      >
-                        <input
-                          type="radio"
-                          name={g.titulo}
-                          checked={activo}
-                          onChange={() =>
-                            setRadioSel((prev) => ({
-                              ...prev,
-                              [g.titulo]: op.nombre,
-                            }))
-                          }
-                          className="h-4 w-4 accent-amber-400"
-                        />
-                        <span className="flex-1 font-semibold">
-                          {op.nombre}
-                        </span>
-                        {Number(op.precioExtra || 0) > 0 && (
-                          <span className="text-xs font-bold tabular-nums text-amber-300">
-                            +{Number(op.precioExtra).toFixed(2)}
-                          </span>
-                        )}
-                      </label>
-                    );
-                  })
-                : g.opciones.map((op) => {
-                    const selArr = checksSel[g.titulo] ?? [];
-                    const checked = selArr.includes(op.nombre);
-                    return (
-                      <label
-                        key={op.nombre}
-                        className={`flex cursor-pointer items-center gap-3 rounded-xl border px-3.5 py-3 text-sm transition active:scale-[0.98] ${
-                          checked
-                            ? "border-amber-400 bg-amber-400/10 text-white"
-                            : "border-white/10 bg-stone-950 text-stone-300 hover:border-white/25"
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setChecksSel((prev) => {
-                              const prevList = prev[g.titulo] ?? [];
-                              return {
-                                ...prev,
-                                [g.titulo]: checked
-                                  ? prevList.filter((x) => x !== op.nombre)
-                                  : [...prevList, op.nombre],
-                              };
-                            })
-                          }
-                          className="h-4 w-4 accent-amber-400"
-                        />
-                        <span className="flex-1 font-semibold">
-                          {op.nombre}
-                        </span>
-                        {Number(op.precioExtra || 0) > 0 && (
-                          <span className="text-xs font-bold tabular-nums text-amber-300">
-                            +{Number(op.precioExtra).toFixed(2)}
-                          </span>
-                        )}
-                      </label>
-                    );
-                  })}
-            </div>
-          </div>
-        ))}
-
-        <div className="space-y-2">
-          <p className="text-sm font-extrabold text-white">Nota para cocina</p>
-          <input
-            value={notaItem}
-            onChange={(e) => setNotaItem(e.target.value)}
-            placeholder="Ej. sin ají, bien cocido"
-            className="w-full rounded-xl border border-white/10 bg-stone-950 px-3.5 py-3 text-sm text-white placeholder:text-stone-500 focus:border-amber-400/60 focus:outline-none"
-          />
-        </div>
-      </div>
-
-      <div className="flex items-center gap-3 border-t border-white/[0.08] bg-stone-950/70 p-4">
-        <div className="flex items-center rounded-2xl border border-white/10 bg-stone-900">
-          <button
-            type="button"
-            onClick={() => setCantidad((c) => Math.max(1, c - 1))}
-            className="grid h-12 w-12 place-items-center text-xl font-black text-white active:scale-90"
-            aria-label="Menos"
-          >
-            −
-          </button>
-          <span className="w-8 text-center text-base font-black tabular-nums text-white">
-            {cantidad}
+      <div
+        className="space-y-2.5 border-t border-white/[0.08] bg-stone-950/70 p-3"
+        style={{ paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }}
+      >
+        <div className="flex items-end justify-between">
+          <span className="text-xs font-bold text-stone-300">
+            Total · lo cobra caja
           </span>
-          <button
-            type="button"
-            onClick={() => setCantidad((c) => c + 1)}
-            className="grid h-12 w-12 place-items-center text-xl font-black text-white active:scale-90"
-            aria-label="Más"
-          >
-            +
-          </button>
+          <span className="text-2xl font-black tabular-nums text-emerald-300">
+            {fmtBs(totalAcumulado)}
+          </span>
         </div>
         <button
           type="button"
-          disabled={ocupadaOcupado}
-          onClick={handleAgregarProducto}
-          className="flex h-12 flex-1 items-center justify-between rounded-2xl bg-amber-400 px-5 text-sm font-black text-stone-950 shadow-lg shadow-amber-500/25 transition hover:bg-amber-300 active:scale-[0.98] disabled:opacity-50"
+          disabled={mandarDeshabilitado}
+          onClick={mandarComanda}
+          className="w-full rounded-2xl bg-emerald-400 py-3.5 text-sm font-black text-stone-950 shadow-lg shadow-emerald-500/20 transition active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-stone-700 disabled:text-stone-400 disabled:shadow-none"
         >
-          <span>{ocupadaOcupado ? "Añadiendo..." : "Añadir al pedido"}</span>
-          <span className="tabular-nums">
-            Bs {precioLineaEstimado.toFixed(2)}
-          </span>
+          {botonMandarTexto}
         </button>
       </div>
     </div>
-  ) : (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="space-y-3 border-b border-white/[0.07] p-4">
-        <div className="relative">
-          <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-stone-500">
-            🔍
-          </span>
-          <input
-            value={busqueda}
-            onChange={(e) => setBusqueda(e.target.value)}
-            placeholder="Buscar plato, soda o extra"
-            className="w-full rounded-xl border border-white/10 bg-stone-950 py-3 pl-10 pr-3.5 text-sm text-white placeholder:text-stone-500 focus:border-amber-400/60 focus:outline-none"
-          />
-        </div>
-        <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {["Todas", ...categorias.map((c) => c.nombre)].map((c) => {
-            const emoji = categorias.find((x) => x.nombre === c)?.emoji;
-            return (
-              <button
-                key={c}
-                type="button"
-                onClick={() => setCatFiltro(c)}
-                className={`shrink-0 rounded-full px-4 py-2 text-xs font-bold transition active:scale-95 ${
-                  catFiltro === c
-                    ? "bg-amber-400 text-stone-950"
-                    : "border border-white/10 bg-stone-950 text-stone-300 hover:border-white/25"
-                }`}
-              >
-                {emoji ? `${emoji} ` : ""}
-                {c}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
-          {productosVisibles.map((p) => {
-            const sinStock =
-              Boolean(p.controlar_stock) && Number(p.stock_actual ?? 0) <= 0;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                disabled={sinStock || ocupadaOcupado}
-                onClick={() => prepararProducto(p)}
-                className={`group flex items-center gap-3 rounded-2xl border p-2.5 text-left transition active:scale-[0.98] ${
-                  sinStock
-                    ? "cursor-not-allowed border-white/5 bg-stone-950/40 opacity-50"
-                    : "border-white/10 bg-stone-950 hover:border-amber-400/50"
-                }`}
-              >
-                <div className="grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-xl bg-stone-900 text-2xl">
-                  {p.imagen_url ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={p.imagen_url}
-                      alt={p.nombre}
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    "🍽️"
-                  )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="line-clamp-2 text-sm font-bold leading-snug text-white">
-                    {p.nombre}
-                  </p>
-                  <p className="mt-0.5 text-sm font-extrabold tabular-nums text-amber-300">
-                    Bs {Number(p.precio_base).toFixed(2)}
-                  </p>
-                  {p.controlar_stock && (
-                    <p
-                      className={`text-[11px] font-semibold ${
-                        sinStock
-                          ? "text-rose-400"
-                          : Number(p.stock_actual ?? 0) <= 5
-                            ? "text-orange-300"
-                            : "text-stone-500"
-                      }`}
-                    >
-                      {sinStock
-                        ? "Agotado"
-                        : `${Number(p.stock_actual ?? 0)} disponibles`}
-                    </p>
-                  )}
-                </div>
-                {!sinStock && (
-                  <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-emerald-400/15 text-lg font-black text-emerald-300 transition group-hover:bg-emerald-400 group-hover:text-stone-950">
-                    +
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-    </div>
   );
+
+  const Tarjeta = vista === "fotos" ? TarjetaFoto : FilaLista;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-6">
-      <div className="flex h-dvh w-full flex-col overflow-hidden bg-stone-900 shadow-2xl sm:h-[90dvh] sm:max-w-6xl sm:rounded-3xl sm:border sm:border-white/10">
-        <div className="flex items-center justify-between gap-3 border-b border-white/[0.07] px-4 py-3.5 sm:px-5">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-amber-400/15 text-xl font-black text-amber-300">
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4">
+      <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-stone-900 shadow-2xl sm:h-[92dvh] sm:max-w-6xl sm:rounded-3xl sm:border sm:border-white/10">
+        {/* Cabecera */}
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-white/[0.07] px-3 py-2 sm:px-4">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-amber-400/15 text-base font-black text-amber-300">
               {esLlevar ? "🛍️" : mesaCabeza?.numero}
             </div>
             <div className="min-w-0">
-              <h3 className="truncate text-base font-extrabold text-white sm:text-lg">
-                {esLlevar
-                  ? "Pedido para llevar"
-                  : mesaCabeza
-                    ? `${etiquetaGrupo}`
-                    : ""}
+              <h3 className="truncate text-sm font-extrabold text-white sm:text-base">
+                {esLlevar ? "Pedido para llevar" : etiquetaGrupo}
               </h3>
-              <p className="truncate text-xs text-stone-400">
+              <p className="truncate text-[11px] text-stone-400">
                 {esLlevar
                   ? pedidoActual?.cliente_nombre || "Sin referencia de cliente"
                   : mesaCabeza
                     ? `${mesaCabeza.zona} · ${
                         mesaCabeza.estado === "disponible"
-                          ? "Sigue disponible hasta mandar comanda"
+                          ? "Libre hasta mandar comanda"
                           : mesaCabeza.estado === "ocupada"
                             ? "Ocupada"
                             : mesaCabeza.estado
@@ -1060,11 +1147,7 @@ export function ModalMenuComanda({
           </div>
           <button
             type="button"
-            onClick={() => {
-              setProdSel(null);
-              setVerTicketMovil(false);
-              onCerrar();
-            }}
+            onClick={pedirCerrar}
             className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white/10 text-sm font-bold text-white active:scale-90"
             aria-label="Cerrar"
           >
@@ -1072,51 +1155,194 @@ export function ModalMenuComanda({
           </button>
         </div>
 
-        <div className="flex min-h-0 flex-1">
-          <div
-            className={`min-h-0 min-w-0 flex-1 ${
-              verTicketMovil ? "hidden" : "block"
-            } lg:block`}
-          >
-            {menu}
+        {/* Aviso flotante */}
+        {aviso && (
+          <div className="pointer-events-none absolute inset-x-3 top-14 z-30 flex justify-center">
+            <div
+              role="status"
+              className={`max-w-md rounded-xl border px-3.5 py-2 text-xs font-bold shadow-xl backdrop-blur ${
+                aviso.tipo === "error"
+                  ? "border-rose-400/40 bg-rose-950/95 text-rose-100"
+                  : aviso.tipo === "alerta"
+                    ? "border-amber-400/40 bg-amber-950/95 text-amber-100"
+                    : "border-emerald-400/40 bg-emerald-950/95 text-emerald-100"
+              }`}
+            >
+              {aviso.texto}
+            </div>
           </div>
-          <div
-            className={`min-h-0 w-full border-white/[0.07] bg-stone-900 lg:w-[360px] lg:shrink-0 lg:border-l ${
-              verTicketMovil ? "block" : "hidden"
-            } lg:block`}
+        )}
+
+        <div className="relative flex min-h-0 flex-1">
+          {/* Menú */}
+          <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div className="shrink-0 space-y-1.5 border-b border-white/[0.07] p-2">
+              <div className="flex gap-1.5">
+                <div className="relative min-w-0 flex-1">
+                  <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-stone-500">
+                    🔍
+                  </span>
+                  <input
+                    value={busqueda}
+                    onChange={(e) => setBusqueda(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        enterEnBusqueda();
+                      }
+                    }}
+                    enterKeyHint="done"
+                    placeholder="Buscar… (Enter añade el primero)"
+                    className="h-10 w-full rounded-xl border border-white/10 bg-stone-950 pl-9 pr-9 text-base text-white placeholder:text-stone-500 focus:border-amber-400/60 focus:outline-none sm:text-sm"
+                  />
+                  {busqueda && (
+                    <button
+                      type="button"
+                      onClick={() => setBusqueda("")}
+                      aria-label="Borrar búsqueda"
+                      className="absolute right-1.5 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-stone-400 active:scale-90"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={cambiarVista}
+                  aria-label={
+                    vista === "fotos" ? "Ver como lista" : "Ver con fotos"
+                  }
+                  className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-white/10 bg-stone-950 text-base text-stone-200 active:scale-90"
+                >
+                  {vista === "fotos" ? "☰" : "▦"}
+                </button>
+              </div>
+              <div className="-mx-2 flex gap-1.5 overflow-x-auto px-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                {["Todas", ...categorias.map((c) => c.nombre)].map((c) => {
+                  const emoji = c === "Todas" ? "" : emojiCategoria.get(c);
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setCatFiltro(c)}
+                      className={`h-8 shrink-0 whitespace-nowrap rounded-full px-3 text-xs font-bold transition active:scale-95 ${
+                        catFiltro === c
+                          ? "bg-amber-400 text-stone-950"
+                          : "border border-white/10 bg-stone-950 text-stone-300"
+                      }`}
+                    >
+                      {emoji ? `${emoji} ` : ""}
+                      {c}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+              {productosVisibles.length === 0 ? (
+                <p className="py-12 text-center text-sm text-stone-500">
+                  No hay productos con ese filtro.
+                </p>
+              ) : (
+                <div
+                  className={
+                    vista === "fotos"
+                      ? "grid grid-cols-3 gap-1.5 sm:grid-cols-4 xl:grid-cols-5"
+                      : "grid grid-cols-1 gap-1.5 md:grid-cols-2"
+                  }
+                >
+                  {productosVisibles.map((p) => (
+                    <Tarjeta
+                      key={p.id}
+                      p={p}
+                      cantidad={cantidades.get(p.id) || 0}
+                      nuevo={borrador[p.id] || 0}
+                      emoji={emojiCategoria.get(p.categoria) || "🍽️"}
+                      sinStock={
+                        Boolean(p.controlar_stock) &&
+                        Number(p.stock_actual ?? 0) <= 0
+                      }
+                      onSumar={onSumar}
+                      onRestar={onRestar}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Pedido: columna fija en PC, pantalla completa en celular */}
+          <aside
+            className={`${
+              verPedido ? "flex" : "hidden"
+            } absolute inset-0 z-20 flex-col bg-stone-900 lg:static lg:z-auto lg:flex lg:w-[380px] lg:shrink-0 lg:border-l lg:border-white/[0.07]`}
           >
             {ticket}
-          </div>
+          </aside>
         </div>
 
-        {(!prodSel || verTicketMovil) && (
+        {/* Barra inferior (solo celular, con el menú a la vista) */}
+        {!verPedido && (
           <div
-            className="border-t border-white/[0.08] bg-stone-950/80 p-3 lg:hidden"
+            className="flex shrink-0 gap-2 border-t border-white/[0.08] bg-stone-950/90 p-2 lg:hidden"
             style={{
-              paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))",
+              paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))",
             }}
           >
-            {verTicketMovil ? (
-              <button
-                type="button"
-                onClick={() => setVerTicketMovil(false)}
-                className="w-full rounded-2xl border border-white/15 bg-stone-900 py-3.5 text-sm font-extrabold text-white active:scale-[0.98]"
-              >
-                ← Seguir añadiendo productos
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setVerTicketMovil(true)}
-                className="flex w-full items-center justify-between rounded-2xl bg-emerald-400 px-5 py-3.5 text-sm font-black text-stone-950 shadow-lg shadow-emerald-500/20 active:scale-[0.98]"
-              >
-                <span>Ver pedido</span>
-                <span className="rounded-lg bg-stone-950/15 px-2.5 py-0.5 tabular-nums">
-                  {totalItemsPedido}{" "}
-                  {totalItemsPedido === 1 ? "producto" : "productos"}
-                </span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setVerPedido(true)}
+              className="flex h-12 min-w-0 flex-1 items-center justify-between gap-2 rounded-2xl border border-white/15 bg-stone-900 px-4 text-sm font-extrabold text-white active:scale-[0.98]"
+            >
+              <span className="truncate">
+                🧾 {totalProductos}{" "}
+                {totalProductos === 1 ? "producto" : "productos"}
+              </span>
+              <span className="tabular-nums text-emerald-300">
+                {fmtBs(totalAcumulado)}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={mandarDeshabilitado}
+              onClick={mandarComanda}
+              className="h-12 shrink-0 rounded-2xl bg-emerald-400 px-5 text-sm font-black text-stone-950 shadow-lg shadow-emerald-500/20 active:scale-[0.97] disabled:bg-stone-700 disabled:text-stone-400 disabled:shadow-none"
+            >
+              {mandando ? "…" : "📤 Mandar"}
+            </button>
+          </div>
+        )}
+
+        {/* Confirmar salida con productos sin mandar */}
+        {confirmarSalida && (
+          <div className="absolute inset-0 z-40 grid place-items-center bg-black/70 p-5">
+            <div className="w-full max-w-sm space-y-3 rounded-3xl border border-amber-400/30 bg-stone-900 p-5 text-center">
+              <p className="text-3xl">⚠️</p>
+              <p className="text-base font-extrabold text-white">
+                Tienes {unidadesBorrador}{" "}
+                {unidadesBorrador === 1 ? "producto" : "productos"} sin mandar
+              </p>
+              <p className="text-xs text-stone-400">
+                Si sales ahora, se pierden.
+              </p>
+              <div className="grid gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmarSalida(false)}
+                  className="h-12 rounded-2xl bg-amber-400 text-sm font-black text-stone-950 active:scale-[0.98]"
+                >
+                  Seguir con el pedido
+                </button>
+                <button
+                  type="button"
+                  onClick={descartarYSalir}
+                  className="h-11 rounded-2xl border border-rose-400/40 bg-rose-500/10 text-sm font-bold text-rose-200 active:scale-[0.98]"
+                >
+                  Descartar y salir
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>

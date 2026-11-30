@@ -50,7 +50,9 @@ async function verificarAdminActivo() {
     .single();
 
   if (!adminProfile || !adminProfile.activo || adminProfile.rol !== "admin") {
-    return { error: "Solo el administrador puede gestionar credenciales." as const };
+    return {
+      error: "Solo el administrador puede gestionar credenciales." as const,
+    };
   }
 
   return { userId: user.id, supabase };
@@ -148,7 +150,10 @@ export async function loginConUsuario(formData: FormData) {
         });
       }
     } catch (opErr) {
-      console.error("No se pudo registrar operación automática de mesero:", opErr);
+      console.error(
+        "No se pudo registrar operación automática de mesero:",
+        opErr,
+      );
     }
   }
 
@@ -255,9 +260,11 @@ export async function editarUsuarioPersonal(input: {
     const authUpdatePayload: {
       email: string;
       password?: string;
+      ban_duration?: string;
       user_metadata: Record<string, unknown>;
     } = {
       email: usernameToEmail(cleanUsername),
+      ban_duration: input.activo ? "none" : "876000h",
       user_metadata: {
         username: cleanUsername,
         nombre: nombreLimpio,
@@ -306,22 +313,40 @@ export async function editarUsuarioPersonal(input: {
   }
 }
 
-export async function eliminarUsuarioPersonal(userId: string) {
+export async function cambiarEstadoUsuarioPersonal(
+  userId: string,
+  activo: boolean,
+) {
   const authCheck = await verificarAdminActivo();
   if ("error" in authCheck) return { error: authCheck.error };
 
-  if (authCheck.userId === userId) {
-    return { error: "No puedes eliminar tu propia cuenta de administrador." };
+  if (authCheck.userId === userId && !activo) {
+    return {
+      error: "No puedes desactivar tu propia cuenta de administrador.",
+    };
   }
 
   try {
     const supabaseAdmin = getAdminSupabase();
 
-    await supabaseAdmin.from("profiles").delete().eq("id", userId);
+    const { error: profileError } = await supabaseAdmin
+      .from("profiles")
+      .update({ activo })
+      .eq("id", userId);
 
-    const { error } = await supabaseAdmin.auth.admin.deleteUser(userId);
-    if (error) {
-      return { error: error.message };
+    if (profileError) {
+      return { error: profileError.message };
+    }
+
+    const { error: authError } = await supabaseAdmin.auth.admin.updateUserById(
+      userId,
+      {
+        ban_duration: activo ? "none" : "876000h",
+      },
+    );
+
+    if (authError) {
+      return { error: authError.message };
     }
 
     revalidatePath("/admin/usuarios");
@@ -331,7 +356,12 @@ export async function eliminarUsuarioPersonal(userId: string) {
       error:
         err instanceof Error
           ? err.message
-          : "Error inesperado al eliminar usuario.",
+          : "Error inesperado al cambiar el estado de la credencial.",
     };
   }
+}
+
+// Conserva el nombre exportado por compatibilidad, pero desactiva en vez de borrar historial
+export async function eliminarUsuarioPersonal(userId: string) {
+  return cambiarEstadoUsuarioPersonal(userId, false);
 }
