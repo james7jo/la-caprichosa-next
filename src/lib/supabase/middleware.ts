@@ -69,23 +69,23 @@ export async function updateSession(request: NextRequest) {
 
   const rol = profile.rol as 'admin' | 'cajera' | 'mesero'
 
-  // 3. Validación estricta por ruta:
+  // 3. Validación por ruta:
   // - /admin: solo 'admin'
-  // - /caja: solo 'cajera' (si prefieres que 'admin' también entre, cambia a `rol !== 'cajera' && rol !== 'admin'`)
-  // - /meseros: solo 'mesero' (si prefieres que 'admin' también entre, cambia a `rol !== 'mesero' && rol !== 'admin'`)
+  // - /caja: 'cajera', 'mesero' y 'admin' (para que mesero-cajero entre directo sin rebotar)
+  // - /meseros: 'mesero', 'cajera' y 'admin'
   if (esRutaAdmin && rol !== 'admin') {
     const url = request.nextUrl.clone()
     url.pathname = '/login'
     return NextResponse.redirect(url)
   }
 
-  if (esRutaCaja && rol !== 'cajera') {
+  if (esRutaCaja && rol !== 'cajera' && rol !== 'mesero' && rol !== 'admin') {
     const url = request.nextUrl.clone()
     url.pathname = '/login'
     return NextResponse.redirect(url)
   }
 
-  if (esRutaMeseros && rol !== 'mesero') {
+  if (esRutaMeseros && rol !== 'mesero' && rol !== 'cajera' && rol !== 'admin') {
     const url = request.nextUrl.clone()
     url.pathname = '/login'
     return NextResponse.redirect(url)

@@ -67,6 +67,8 @@ export type Turno = {
 /** Turno de caja (tabla cierres_caja): apertura y cierre */
 export type CierreCaja = {
   id: string;
+  usuarioId: string | null;
+  jornadaId: string | null;
   abiertoPorId: string | null;
   abiertoPor: string;
   cerradoPorId: string | null;
@@ -99,7 +101,6 @@ export type DatosReporte = {
 
 type Resp = { data: unknown[] | null; error: { message: string } | null };
 
-// Supabase devuelve máx. 1000 filas por consulta: se pide por páginas.
 async function traerTodo<T>(
   pagina: (desde: number, hasta: number) => PromiseLike<Resp>,
 ): Promise<T[]> {
@@ -149,6 +150,8 @@ type TurnoRow = {
 };
 type CierreRow = {
   id: string | number;
+  usuario_id?: string | null;
+  jornada_id?: string | null;
   abierto_por: string | null;
   cerrado_por: string | null;
   estado: string | null;
@@ -166,7 +169,7 @@ type CierreRow = {
 };
 
 const COLS_CIERRE =
-  "id, abierto_por, cerrado_por, estado, monto_inicial, total_ventas, total_parrilla, total_hamburguesas, total_egresos, efectivo_esperado, efectivo_contado, diferencia, observaciones, abierto_en, cerrado_en";
+  "id, usuario_id, jornada_id, abierto_por, cerrado_por, estado, monto_inicial, total_ventas, total_parrilla, total_hamburguesas, total_egresos, efectivo_esperado, efectivo_contado, diferencia, observaciones, abierto_en, cerrado_en";
 
 const numONull = (x: number | string | null | undefined) =>
   x === null || x === undefined ? null : Number(x);
@@ -180,9 +183,12 @@ function aMapaPerfiles(rows: PerfilRow[]): DatosReporte["perfiles"] {
 }
 
 function mapCierre(r: CierreRow, perfiles: DatosReporte["perfiles"]): CierreCaja {
-  const nom = (id: string | null) => (id ? (perfiles[id]?.nombre ?? "—") : null);
+  const nom = (id: string | null | undefined) =>
+    id ? (perfiles[id]?.nombre ?? "—") : null;
   return {
     id: String(r.id),
+    usuarioId: r.usuario_id ?? null,
+    jornadaId: r.jornada_id ?? null,
     abiertoPorId: r.abierto_por,
     abiertoPor: nom(r.abierto_por) ?? "—",
     cerradoPorId: r.cerrado_por,
@@ -202,12 +208,39 @@ function mapCierre(r: CierreRow, perfiles: DatosReporte["perfiles"]): CierreCaja
   };
 }
 
+/**
+ * Suma el monto inicial de todas las filas de caja correspondientes a la
+ * jornada activa (abierta) o de las filas de la fecha de Bolivia indicada.
+ */
+export function calcularMontoInicialEfectivo(
+  cajas: CierreCaja[],
+  fechaBoObjetivo?: string,
+): number {
+  const abiertas = cajas.filter(
+    (c) => !c.cerradoEn && String(c.estado).toLowerCase() !== "cerrado",
+  );
+  const referencia = abiertas[0] ?? cajas[0] ?? null;
+
+  const candidatas = referencia?.jornadaId
+    ? cajas.filter((c) => c.jornadaId === referencia.jornadaId)
+    : abiertas.length > 0
+      ? abiertas
+      : fechaBoObjetivo
+        ? cajas.filter((c) => fechaBo(new Date(c.abiertoEn)) === fechaBoObjetivo)
+        : cajas;
+
+  const total = candidatas.reduce((acc, c) => acc + Number(c.montoInicial || 0), 0);
+  return Number(total.toFixed(2));
+}
+
 /** Caja abierta ahora (si hay) + los últimos turnos de caja */
 export async function cargarEstadoCaja(): Promise<{
   abierta: CierreCaja | null;
+  montoInicialTotal: number;
   recientes: CierreCaja[];
 }> {
   const supabase = createClient();
+  const hoy = fechaBo(new Date());
   const [perfRows, resp] = await Promise.all([
     traerTodo<PerfilRow>((a, b) =>
       supabase.from("profiles").select("id, nombre, rol").order("id").range(a, b),
@@ -216,15 +249,16 @@ export async function cargarEstadoCaja(): Promise<{
       .from("cierres_caja")
       .select(COLS_CIERRE)
       .order("abierto_en", { ascending: false })
-      .limit(15),
+      .limit(30),
   ]);
   if (resp.error) throw new Error(resp.error.message);
   const perfiles = aMapaPerfiles(perfRows);
   const recientes = ((resp.data ?? []) as unknown as CierreRow[]).map((r) =>
     mapCierre(r, perfiles),
   );
-  // "Abierta" = todavía no tiene fecha de cierre
-  return { abierta: recientes.find((c) => !c.cerradoEn) ?? null, recientes };
+  const abierta = recientes.find((c) => !c.cerradoEn) ?? null;
+  const montoInicialTotal = calcularMontoInicialEfectivo(recientes, hoy);
+  return { abierta, montoInicialTotal, recientes };
 }
 
 type PedidoRow = {
@@ -250,57 +284,59 @@ export async function cargarReporte(rango: Rango): Promise<DatosReporte> {
 
   const [perfRows, mesaRows, cobRows, egrRows, turnoRows, cierreRows] =
     await Promise.all([
-    traerTodo<PerfilRow>((a, b) =>
-      supabase.from("profiles").select("id, nombre, rol").order("id").range(a, b),
-    ),
-    traerTodo<MesaRow>((a, b) =>
-      supabase.from("mesas").select("id, numero, nombre").order("id").range(a, b),
-    ),
-    traerTodo<CobroRow>((a, b) =>
-      supabase
-        .from("cobros")
-        .select(
-          "id, pedido_id, mesero_id, registrado_por, metodo, monto, propina, validado_en_caja, created_at",
-        )
-        .gte("created_at", desde)
-        .lte("created_at", hasta)
-        .order("created_at", { ascending: false })
-        .order("id")
-        .range(a, b),
-    ),
-    traerTodo<EgresoRow>((a, b) =>
-      supabase
-        .from("egresos_caja")
-        .select("id, motivo, monto, linea_negocio, registrado_por, created_at")
-        .gte("created_at", desde)
-        .lte("created_at", hasta)
-        .order("created_at", { ascending: false })
-        .order("id")
-        .range(a, b),
-    ),
-    // Turnos que se cruzan con el rango (incluye los que siguen abiertos)
-    traerTodo<TurnoRow>((a, b) =>
-      supabase
-        .from("operaciones_mesero")
-        .select("id, mesero_id, estado, abierta_en, cerrada_en")
-        .lte("abierta_en", hasta)
-        .or(`cerrada_en.is.null,cerrada_en.gte.${desde}`)
-        .order("abierta_en", { ascending: true })
-        .order("id")
-        .range(a, b),
-    ),
-    // Turnos de caja que se cruzan con el rango
-    traerTodo<CierreRow>((a, b) =>
-      supabase
-        .from("cierres_caja")
-        .select(COLS_CIERRE)
-        .lte("abierto_en", hasta)
-        .or(`cerrado_en.is.null,cerrado_en.gte.${desde}`)
-        .order("abierto_en", { ascending: false })
-        .order("id")
-        .range(a, b),
-    ).catch(() => [] as CierreRow[]), // si no hay permiso, el resto del reporte sigue funcionando
-  ]);
+      traerTodo<PerfilRow>((a, b) =>
+        supabase
+          .from("profiles")
+          .select("id, nombre, rol")
+          .order("id")
+          .range(a, b),
+      ),
+      traerTodo<MesaRow>((a, b) =>
+        supabase.from("mesas").select("id, numero, nombre").order("id").range(a, b),
+      ),
+      traerTodo<CobroRow>((a, b) =>
+        supabase
+          .from("cobros")
+          .select(
+            "id, pedido_id, mesero_id, registrado_por, metodo, monto, propina, validado_en_caja, created_at",
+          )
+          .gte("created_at", desde)
+          .lte("created_at", hasta)
+          .order("created_at", { ascending: false })
+          .order("id")
+          .range(a, b),
+      ),
+      traerTodo<EgresoRow>((a, b) =>
+        supabase
+          .from("egresos_caja")
+          .select("id, motivo, monto, linea_negocio, registrado_por, created_at")
+          .gte("created_at", desde)
+          .lte("created_at", hasta)
+          .order("created_at", { ascending: false })
+          .order("id")
+          .range(a, b),
+      ),
+      traerTodo<TurnoRow>((a, b) =>
+        supabase
+          .from("operaciones_mesero")
+          .select("id, mesero_id, estado, abierta_en, cerrada_en")
+          .lte("abierta_en", hasta)
+          .or(`cerrada_en.is.null,cerrada_en.gte.${desde}`)
+          .order("abierta_en", { ascending: true })
+          .order("id")
+          .range(a, b),
+      ),
+      traerTodo<CierreRow>((a, b) =>
+        supabase
+          .from("cierres_caja")
+          .select(COLS_CIERRE)
+          .lte("abierto_en", hasta)
+          .or(`cerrado_en.is.null,cerrado_en.gte.${desde}`)
+          .order("abierto_en", { ascending: false })
+          .order("id")
+          .range(a, b),
+      ).catch(() => [] as CierreRow[]),
+    ]);
 
   const perfiles = aMapaPerfiles(perfRows);
   const nombreDe = (id: string | null, vacio: string) =>
@@ -308,7 +344,6 @@ export async function cargarReporte(rango: Rango): Promise<DatosReporte> {
 
   const mesaPorId = new Map(mesaRows.map((m) => [m.id, m]));
 
-  // Pedidos y detalle de los cobros (por tandas para no pasar el límite de URL)
   const pedidoIds = Array.from(
     new Set(cobRows.map((c) => c.pedido_id).filter((x): x is string => !!x)),
   );
@@ -347,7 +382,6 @@ export async function cargarReporte(rango: Rango): Promise<DatosReporte> {
     });
   });
 
-  // Una "venta" = un pedido (puede tener más de un cobro)
   const grupos = new Map<string, CobroRow[]>();
   cobRows.forEach((c) => {
     const k = c.pedido_id ? `p-${c.pedido_id}` : `c-${c.id}`;
@@ -373,8 +407,6 @@ export async function cargarReporte(rango: Rango): Promise<DatosReporte> {
 
     const dets = pedidoId ? (detallesPorPedido.get(pedidoId) ?? []) : [];
     const totalDetalle = dets.reduce((a, d) => a + Number(d.subtotal || 0), 0);
-    // Si se cobró menos que la comanda (descuento), se prorratea. Si se cobró
-    // más, el excedente queda como "sin detalle".
     const factor = totalDetalle > 0 ? Math.min(1, monto / totalDetalle) : 0;
 
     const neg = { churrasqueria: 0, hamburgueseria: 0, sinDetalle: 0 };
@@ -491,7 +523,6 @@ export type Resumen = {
   ticket: number;
   propinas: number;
   porMetodo: { metodo: string; monto: number; cantidad: number }[];
-  /** Siempre sobre todo el rango, sin importar el filtro */
   neg: Record<Negocio, { ventas: number; platos: number; egresos: number }>;
   sinDetalle: number;
   compartido: { monto: number; unidades: number };

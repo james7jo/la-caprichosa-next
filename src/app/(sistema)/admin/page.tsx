@@ -1,9 +1,21 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { cerrarSesionesOperativosAlCerrarCaja } from "@/actions/auth.actions";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
-import { bs, clasificarItem, fechaBo } from "@/lib/reportes/utilidades";
+import {
+  bs,
+  clasificarItem,
+  fechaBo,
+  finDia,
+  inicioDia,
+} from "@/lib/reportes/utilidades";
+import {
+  ModalCierreJornada,
+  type CajaPersonaItem,
+  type ResumenGeneralCierre,
+} from "@/components/admin/ModalCierreJornada";
 
 type DiaSemana = {
   dia: string;
@@ -37,23 +49,10 @@ type InsumoKpi = {
   bajo: boolean;
 };
 
-type CajaActivaInfo = {
+type PersonalOperativo = {
   id: string;
-  montoInicial: number;
-  abiertoEn: string;
-  abiertoPor: string;
-};
-
-type ResumenCierreTurno = {
-  montoInicial: number;
-  efectivoCobrado: number;
-  qrCobrado: number;
-  egresos: number;
-  efectivoEnCaja: number;
-  totalQr: number;
-  churrasqueriaBs: number;
-  hamburgueseriaBs: number;
-  bebidasCompartidasBs: number;
+  nombre: string;
+  rol: string;
 };
 
 const COOLDOWN_MS = 3 * 60 * 1000;
@@ -72,6 +71,35 @@ const estilos = `
 
 const tarjeta =
   "rounded-3xl border border-white/[0.07] bg-gradient-to-b from-stone-900 to-stone-900/60 p-5 sm:p-6 shadow-lg shadow-black/20";
+
+function claseMetodoPago(
+  metodo: string | null | undefined,
+): "efectivo" | "qr" | "otros" {
+  const m = String(metodo || "").toLowerCase();
+  if (m.includes("qr") || m.includes("transf")) return "qr";
+  if (m === "" || m.includes("efectivo")) return "efectivo";
+  return "otros";
+}
+
+function diaSemanaDesdeFechaBo(fechaClave: string): string {
+  const diasNombres = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
+  const idx = new Date(`${fechaClave}T12:00:00Z`).getUTCDay();
+  return diasNombres[idx] || fechaClave.slice(5);
+}
+
+function generarUuid(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
 
 function Anillo({
   valor,
@@ -97,13 +125,19 @@ function Anillo({
 
 export default function AdminPage() {
   const [cargando, setCargando] = useState(true);
-  const [cajaAbierta, setCajaAbierta] = useState<CajaActivaInfo | null>(null);
-  const [montoInicialInput, setMontoInicialInput] = useState("");
+  const [personal, setPersonal] = useState<PersonalOperativo[]>([]);
+  const [cajasTurno, setCajasTurno] = useState<CajaPersonaItem[]>([]);
+  const [montosPorPersona, setMontosPorPersona] = useState<
+    Record<string, string>
+  >({});
+  const [mostrandoAperturaModal, setMostrandoAperturaModal] = useState(false);
+
   const [mostrandoCierreModal, setMostrandoCierreModal] = useState(false);
   const [cargandoResumenCierre, setCargandoResumenCierre] = useState(false);
-  const [resumenCierre, setResumenCierre] = useState<ResumenCierreTurno | null>(
-    null,
-  );
+  const [resumenCierre, setResumenCierre] =
+    useState<ResumenGeneralCierre | null>(null);
+  const [mesasPendientesCount, setMesasPendientesCount] = useState(0);
+
   const [procesandoCaja, setProcesandoCaja] = useState(false);
   const [bloqueadoHastaMs, setBloqueadoHastaMs] = useState<number>(0);
   const [ahoraMs, setAhoraMs] = useState<number>(0);
@@ -185,34 +219,64 @@ export default function AdminPage() {
     return Math.max(0, Math.ceil((bloqueadoHastaMs - ahoraMs) / 1000));
   }, [bloqueadoHastaMs, ahoraMs]);
 
+  const cajasAbiertas = useMemo(
+    () => cajasTurno.filter((c) => !c.cerradoEn && c.estado !== "cerrado"),
+    [cajasTurno],
+  );
+
+  const hayJornadaAbierta = cajasAbiertas.length > 0;
+
+  const montoInicialTotalTurno = useMemo(
+    () => cajasTurno.reduce((acc, c) => acc + c.montoInicial, 0),
+    [cajasTurno],
+  );
+
   const calcularResumenTurno = useCallback(
-    async (caja: CajaActivaInfo): Promise<ResumenCierreTurno> => {
+    async (
+      cajasReferencia: CajaPersonaItem[],
+      montoInicialBase: number,
+    ): Promise<ResumenGeneralCierre> => {
       const supabase = createClient();
-      const desdeTurno = caja.abiertoEn || new Date().toISOString();
+      const ahoraDate = new Date();
+      const desdeTurno =
+        cajasReferencia
+          .map((c) => c.abiertoEn)
+          .filter(Boolean)
+          .sort()[0] || inicioDia(fechaBo(ahoraDate));
+      const hastaTurno = finDia(fechaBo(ahoraDate));
 
-      const [
-        { data: cobrosTurno },
-        { data: egresosTurno },
-        { data: pedidosTurno },
-      ] = await Promise.all([
-        supabase
-          .from("cobros")
-          .select("id, pedido_id, metodo, monto")
-          .gte("created_at", desdeTurno),
-        supabase
-          .from("egresos_caja")
-          .select("monto")
-          .gte("created_at", desdeTurno),
-        supabase.from("pedidos").select("id").gte("created_at", desdeTurno),
-      ]);
+      const [{ data: cobrosTurno }, { data: egresosTurno }] = await Promise.all(
+        [
+          supabase
+            .from("cobros")
+            .select("id, pedido_id, metodo, monto, created_at")
+            .gte("created_at", desdeTurno)
+            .lte("created_at", hastaTurno),
+          supabase
+            .from("egresos_caja")
+            .select("monto, created_at")
+            .gte("created_at", desdeTurno)
+            .lte("created_at", hastaTurno),
+        ],
+      );
 
-      const efectivoCobrado = (cobrosTurno ?? [])
-        .filter((c) => String(c.metodo || "").toLowerCase() === "efectivo")
-        .reduce((acc, c) => acc + Number(c.monto || 0), 0);
+      let efectivoCobrado = 0;
+      let qrCobrado = 0;
+      let otrosCobrado = 0;
 
-      const qrCobrado = (cobrosTurno ?? [])
-        .filter((c) => String(c.metodo || "").toLowerCase() === "qr")
-        .reduce((acc, c) => acc + Number(c.monto || 0), 0);
+      const cobrosPorPedido = new Map<string, number>();
+      (cobrosTurno ?? []).forEach((c) => {
+        const monto = Number(c.monto || 0);
+        const clase = claseMetodoPago(c.metodo);
+        if (clase === "efectivo") efectivoCobrado += monto;
+        else if (clase === "qr") qrCobrado += monto;
+        else otrosCobrado += monto;
+
+        if (c.pedido_id) {
+          const k = String(c.pedido_id);
+          cobrosPorPedido.set(k, (cobrosPorPedido.get(k) ?? 0) + monto);
+        }
+      });
 
       const egresos = (egresosTurno ?? []).reduce(
         (acc, eg) => acc + Number(eg.monto || 0),
@@ -220,46 +284,58 @@ export default function AdminPage() {
       );
 
       const efectivoEnCaja = Number(
-        (caja.montoInicial + efectivoCobrado - egresos).toFixed(2),
+        (montoInicialBase + efectivoCobrado - egresos).toFixed(2),
       );
 
       let churrasqueriaBs = 0;
       let hamburgueseriaBs = 0;
       let bebidasCompartidasBs = 0;
 
-      const pedidoIds = Array.from(
-        new Set(
-          [
-            ...(pedidosTurno ?? []).map((p) => String(p.id)),
-            ...(cobrosTurno ?? [])
-              .map((c) => (c.pedido_id ? String(c.pedido_id) : ""))
-              .filter(Boolean),
-          ].filter(Boolean),
-        ),
-      );
-
+      const pedidoIds = Array.from(cobrosPorPedido.keys());
       if (pedidoIds.length > 0) {
         const { data: detalles } = await supabase
           .from("detalle_pedidos")
           .select("pedido_id, nombre_item, linea_negocio, subtotal")
           .in("pedido_id", pedidoIds);
 
+        const subtotalPorPedido = new Map<string, number>();
         (detalles ?? []).forEach((d) => {
+          const k = String(d.pedido_id);
+          subtotalPorPedido.set(
+            k,
+            (subtotalPorPedido.get(k) ?? 0) + Number(d.subtotal || 0),
+          );
+        });
+
+        (detalles ?? []).forEach((d) => {
+          const pedId = String(d.pedido_id);
+          const cobradoPed = cobrosPorPedido.get(pedId) ?? 0;
+          const totalDetPed = subtotalPorPedido.get(pedId) ?? 0;
+          const factor =
+            totalDetPed > 0 ? Math.min(1, cobradoPed / totalDetPed) : 0;
+          const importe = Number(d.subtotal || 0) * factor;
+
           const clase = clasificarItem(
             d.linea_negocio ? String(d.linea_negocio) : null,
             String(d.nombre_item || ""),
           );
-          const sub = Number(d.subtotal || 0);
-          if (clase === "churrasqueria") churrasqueriaBs += sub;
-          else if (clase === "hamburgueseria") hamburgueseriaBs += sub;
-          else bebidasCompartidasBs += sub;
+          if (clase === "compartido") {
+            bebidasCompartidasBs += importe;
+            churrasqueriaBs += importe * 0.5;
+            hamburgueseriaBs += importe * 0.5;
+          } else if (clase === "churrasqueria") {
+            churrasqueriaBs += importe;
+          } else {
+            hamburgueseriaBs += importe;
+          }
         });
       }
 
       return {
-        montoInicial: Number(caja.montoInicial.toFixed(2)),
+        montoInicial: Number(montoInicialBase.toFixed(2)),
         efectivoCobrado: Number(efectivoCobrado.toFixed(2)),
         qrCobrado: Number(qrCobrado.toFixed(2)),
+        otrosCobrado: Number(otrosCobrado.toFixed(2)),
         egresos: Number(egresos.toFixed(2)),
         efectivoEnCaja,
         totalQr: Number(qrCobrado.toFixed(2)),
@@ -271,58 +347,104 @@ export default function AdminPage() {
     [],
   );
 
-  async function abrirModalCierreConDetalle() {
-    if (!cajaAbierta || botonCerrarDeshabilitado) return;
-    setMostrandoCierreModal(true);
-    setCargandoResumenCierre(true);
-    try {
-      const res = await calcularResumenTurno(cajaAbierta);
-      setResumenCierre(res);
-    } finally {
-      setCargandoResumenCierre(false);
-    }
-  }
-
   const cargarDashboardReal = useCallback(async () => {
     const supabase = createClient();
     const ahoraDate = new Date();
     setAhoraMs(ahoraDate.getTime());
     const hoyStr = fechaBo(ahoraDate);
 
-    // 1. Estado de caja abierta
+    // 1. Personal operativo activo (meseros / cajeros distinto de admin)
+    let mapaPerfiles = new Map<string, PersonalOperativo>();
     try {
-      const { data: cajaData } = await supabase
-        .from("cierres_caja")
-        .select("id, monto_inicial, abierto_en, cerrado_en, abierto_por")
-        .is("cerrado_en", null)
-        .order("abierto_en", { ascending: false })
-        .limit(1)
-        .maybeSingle();
+      const { data: profs } = await supabase
+        .from("profiles")
+        .select("id, nombre, username, rol, activo")
+        .eq("activo", true)
+        .order("nombre", { ascending: true });
 
-      if (cajaData) {
-        setCajaAbierta({
-          id: String(cajaData.id),
-          montoInicial: Number(cajaData.monto_inicial || 0),
-          abiertoEn: String(cajaData.abierto_en || ""),
-          abiertoPor: String(cajaData.abierto_por || "Admin"),
-        });
-      } else {
-        setCajaAbierta(null);
-      }
+      const listaOp: PersonalOperativo[] = (profs ?? [])
+        .filter((p) => String(p.rol || "").toLowerCase() !== "admin")
+        .map((p) => ({
+          id: String(p.id),
+          nombre: String(p.nombre || p.username || "Personal"),
+          rol: String(p.rol || "mesero"),
+        }));
+
+      setPersonal(listaOp);
+      mapaPerfiles = new Map(listaOp.map((u) => [u.id, u]));
     } catch {
-      setCajaAbierta(null);
+      setPersonal([]);
     }
 
-    // 2. Mesas y pedidos actuales
+    // 2. Estado de cajas individuales / turno del día en cierres_caja
+    try {
+      const { data: cajasData } = await supabase
+        .from("cierres_caja")
+        .select(
+          "id, usuario_id, jornada_id, monto_inicial, abierto_en, cerrado_en, estado, efectivo_contado, diferencia, observaciones",
+        )
+        .gte("abierto_en", inicioDia(hoyStr))
+        .order("abierto_en", { ascending: true });
+
+      const rows = cajasData ?? [];
+      const abiertasHoy = rows.filter(
+        (r) => !r.cerrado_en && String(r.estado) !== "cerrado",
+      );
+      const jornadaActivaId =
+        abiertasHoy[0]?.jornada_id || rows.at(-1)?.jornada_id || null;
+
+      const filtradas = jornadaActivaId
+        ? rows.filter((r) => r.jornada_id === jornadaActivaId)
+        : abiertasHoy.length > 0
+          ? abiertasHoy
+          : rows;
+
+      const mapeadas: CajaPersonaItem[] = filtradas.map((r) => {
+        const uid = String(r.usuario_id || "");
+        const prof = mapaPerfiles.get(uid);
+        return {
+          id: String(r.id),
+          usuarioId: uid,
+          nombre: prof?.nombre || "Cajero / Mesero",
+          rol: prof?.rol || "mesero",
+          jornadaId: r.jornada_id ? String(r.jornada_id) : null,
+          montoInicial: Number(r.monto_inicial || 0),
+          abiertoEn: String(r.abierto_en || ""),
+          estado: String(r.estado || "abierto"),
+          cerradoEn: r.cerrado_en ? String(r.cerrado_en) : null,
+          efectivoContado:
+            r.efectivo_contado === null || r.efectivo_contado === undefined
+              ? null
+              : Number(r.efectivo_contado),
+          diferencia:
+            r.diferencia === null || r.diferencia === undefined
+              ? null
+              : Number(r.diferencia),
+          observaciones: r.observaciones ? String(r.observaciones) : null,
+        };
+      });
+
+      setCajasTurno(mapeadas);
+    } catch {
+      setCajasTurno([]);
+    }
+
+    // 3. Mesas y pedidos actuales del día operativo en Bolivia
     const [{ data: mesasData }, { data: pedidosHoyData }] = await Promise.all([
       supabase.from("mesas").select("id, estado, habilitada"),
       supabase
         .from("pedidos")
         .select("id, estado, created_at")
-        .gte("created_at", `${hoyStr}T00:00:00-04:00`),
+        .gte("created_at", inicioDia(hoyStr))
+        .lte("created_at", finDia(hoyStr)),
     ]);
 
     const habilitadas = (mesasData ?? []).filter((m) => m.habilitada !== false);
+    const pendientesMesa = habilitadas.filter(
+      (m) => m.estado === "ocupada" || m.estado === "sucia",
+    ).length;
+    setMesasPendientesCount(pendientesMesa);
+
     const totalMesas = habilitadas.length || 1;
     const ocupadas = habilitadas.filter((m) => m.estado === "ocupada").length;
     const pctMesas = Math.round((ocupadas / totalMesas) * 100);
@@ -375,16 +497,16 @@ export default function AdminPage() {
       },
     ]);
 
-    // 3. Cobros de los últimos 7 días
+    // 4. Cobros de los últimos 7 días en hora de Bolivia
     const hace7Dias = new Date(ahoraDate.getTime() - 6 * 86400000);
-    const desdeSemana = `${fechaBo(hace7Dias)}T00:00:00-04:00`;
+    const desdeSemana = inicioDia(fechaBo(hace7Dias));
 
     const { data: cobrosSemana } = await supabase
       .from("cobros")
       .select("id, pedido_id, monto, created_at")
-      .gte("created_at", desdeSemana);
+      .gte("created_at", desdeSemana)
+      .lte("created_at", finDia(hoyStr));
 
-    const diasNombres = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
     const totalesPorDia: Record<string, number> = {};
     (cobrosSemana ?? []).forEach((c) => {
       const fBo = fechaBo(new Date(String(c.created_at)));
@@ -395,9 +517,8 @@ export default function AdminPage() {
     for (let i = 6; i >= 0; i--) {
       const dt = new Date(ahoraDate.getTime() - i * 86400000);
       const fechaClave = fechaBo(dt);
-      const etiquetaDia = diasNombres[dt.getUTCDay()] || fechaClave.slice(5);
       diasConstruidos.push({
-        dia: etiquetaDia,
+        dia: diaSemanaDesdeFechaBo(fechaClave),
         nivel: 0,
         totalBs: totalesPorDia[fechaClave] || 0,
       });
@@ -412,7 +533,7 @@ export default function AdminPage() {
       })),
     );
 
-    // 4. Categorías reales desde detalle_pedidos de hoy
+    // 5. Categorías reales desde detalle_pedidos de hoy
     const idsPedidosHoy = pedidosHoy.map((p) => String(p.id));
     let montoChurrasco = 0;
     let montoHamburguesa = 0;
@@ -467,7 +588,7 @@ export default function AdminPage() {
       },
     ]);
 
-    // 5. Stock / Inventario desde menu_items
+    // 6. Stock / Inventario desde menu_items
     try {
       const { data: invData } = await supabase
         .from("menu_items")
@@ -511,27 +632,36 @@ export default function AdminPage() {
     void cargarDashboardReal();
   }, [cargarDashboardReal]);
 
-  async function handleAbrirCaja() {
-    if (segundosRestantesBloqueo > 0) return;
-
-    const textoLimpio = montoInicialInput.trim();
-    if (textoLimpio === "") {
+  function abrirModalAperturaPorPersona() {
+    if (procesandoCaja || segundosRestantesBloqueo > 0) return;
+    if (personal.length === 0) {
       setAvisoCaja({
         tipo: "error",
         texto:
-          "Escribe primero el monto en caja al abrir (ej. 50 para cambio o 0 si inicia vacía).",
+          "No hay personal operativo activo (meseros/cajeros) registrado para asignar monto inicial.",
       });
       return;
     }
+    const inicialMap: Record<string, string> = {};
+    personal.forEach((p) => {
+      inicialMap[p.id] = montosPorPersona[p.id] ?? "";
+    });
+    setMontosPorPersona(inicialMap);
+    setMostrandoAperturaModal(true);
+  }
 
-    const montoNum = Number(textoLimpio);
-    if (Number.isNaN(montoNum) || montoNum < 0) {
-      setAvisoCaja({
-        tipo: "error",
-        texto: "Ingresa un monto inicial válido (0 o mayor).",
-      });
-      return;
-    }
+  const todosMontosInicialesValidos = useMemo(() => {
+    if (personal.length === 0) return false;
+    return personal.every((p) => {
+      const val = (montosPorPersona[p.id] ?? "").trim();
+      if (val === "") return false;
+      const num = Number(val);
+      return !Number.isNaN(num) && num >= 0;
+    });
+  }, [personal, montosPorPersona]);
+
+  async function handleConfirmarAperturaPorPersona() {
+    if (segundosRestantesBloqueo > 0 || !todosMontosInicialesValidos) return;
 
     setProcesandoCaja(true);
     setAvisoCaja(null);
@@ -543,96 +673,70 @@ export default function AdminPage() {
       } = await supabase.auth.getUser();
 
       if (!user?.id) {
-        throw new Error(
-          "No se encontró el usuario autenticado para abrir la caja.",
-        );
+        throw new Error("No se encontró el usuario administrador autenticado.");
       }
 
-      const { data: insertado, error } = await supabase
-        .from("cierres_caja")
-        .insert({
+      const jornadaId = generarUuid();
+      const ahoraIso = new Date().toISOString();
+
+      const filasInsertar = personal.map((persona) => {
+        const montoNum = Number((montosPorPersona[persona.id] ?? "0").trim());
+        return {
+          usuario_id: persona.id,
+          jornada_id: jornadaId,
+          tipo_cierre: "individual",
           monto_inicial: montoNum,
-          abierto_en: new Date().toISOString(),
+          abierto_en: ahoraIso,
           abierto_por: user.id,
-        })
-        .select("id, monto_inicial, abierto_en, abierto_por")
-        .single();
+          estado: "abierto",
+        };
+      });
+
+      const { error } = await supabase
+        .from("cierres_caja")
+        .insert(filasInsertar);
 
       if (error) throw error;
 
-      setCajaAbierta({
-        id: String(insertado.id),
-        montoInicial: Number(insertado.monto_inicial ?? montoNum),
-        abiertoEn: String(insertado.abierto_en),
-        abiertoPor: String(insertado.abierto_por || user.id),
-      });
-      setMontoInicialInput("");
+      const totalAsignado = filasInsertar.reduce(
+        (acc, f) => acc + Number(f.monto_inicial || 0),
+        0,
+      );
+
+      setMontosPorPersona({});
+      setMostrandoAperturaModal(false);
       setBloqueadoHastaMs(Date.now() + COOLDOWN_MS);
       setAvisoCaja({
         tipo: "ok",
-        texto: `Caja abierta con fondo inicial de ${bs(montoNum)} en caja.`,
+        texto: `Jornada abierta para ${filasInsertar.length} persona(s) · Suma de montos iniciales: ${bs(totalAsignado)}.`,
       });
       await cargarDashboardReal();
     } catch (e) {
       setAvisoCaja({
         tipo: "error",
-        texto: e instanceof Error ? e.message : "No se pudo abrir la caja.",
+        texto:
+          e instanceof Error
+            ? e.message
+            : "No se pudo abrir la caja por persona.",
       });
     } finally {
       setProcesandoCaja(false);
     }
   }
 
-  async function handleConfirmarCierreCaja() {
-    if (!cajaAbierta || segundosRestantesBloqueo > 0) return;
-
-    setProcesandoCaja(true);
-    setAvisoCaja(null);
-
+  async function abrirModalCierreConDetalle() {
+    if (!hayJornadaAbierta || procesandoCaja || segundosRestantesBloqueo > 0)
+      return;
+    setMostrandoCierreModal(true);
+    setCargandoResumenCierre(true);
     try {
-      const supabase = createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-
-      const datos = resumenCierre ?? (await calcularResumenTurno(cajaAbierta));
-      const totalVentasTurno = Number(
-        (datos.efectivoCobrado + datos.qrCobrado).toFixed(2),
+      const res = await calcularResumenTurno(
+        cajasTurno,
+        montoInicialTotalTurno,
       );
-
-      const { error } = await supabase
-        .from("cierres_caja")
-        .update({
-          estado: "cerrado",
-          cerrado_en: new Date().toISOString(),
-          cerrado_por: user?.id ?? null,
-          total_ventas: totalVentasTurno,
-          total_egresos: datos.egresos,
-          efectivo_esperado: datos.efectivoEnCaja,
-          efectivo_contado: datos.efectivoEnCaja,
-          diferencia: 0,
-        })
-        .eq("id", cajaAbierta.id);
-
-      if (error) throw error;
-
-      setCajaAbierta(null);
-      setMostrandoCierreModal(false);
-      setResumenCierre(null);
-      setBloqueadoHastaMs(Date.now() + COOLDOWN_MS);
-      setAvisoCaja({
-        tipo: "ok",
-        texto: `Caja cerrada · Efectivo en caja: ${bs(datos.efectivoEnCaja)} · QR: ${bs(datos.totalQr)} · Churrasquería: ${bs(datos.churrasqueriaBs)} · Hamburguesería: ${bs(datos.hamburgueseriaBs)}.`,
-      });
-      await cargarDashboardReal();
-    } catch (err) {
-      setAvisoCaja({
-        tipo: "error",
-        texto:
-          err instanceof Error ? err.message : "No se pudo cerrar la caja.",
-      });
+      setResumenCierre(res);
     } finally {
-      setProcesandoCaja(false);
+      setCargandoResumenCierre(false);
     }
   }
 
@@ -643,16 +747,6 @@ export default function AdminPage() {
     acumulado += c.porcentaje;
     return { ...c, inicio };
   });
-
-  const montoInicialValido =
-    montoInicialInput.trim() !== "" &&
-    !Number.isNaN(Number(montoInicialInput)) &&
-    Number(montoInicialInput) >= 0;
-
-  const botonAbrirDeshabilitado =
-    procesandoCaja || segundosRestantesBloqueo > 0 || !montoInicialValido;
-  const botonCerrarDeshabilitado =
-    procesandoCaja || segundosRestantesBloqueo > 0;
 
   const formatoCooldown = `${Math.floor(segundosRestantesBloqueo / 60)}:${String(
     segundosRestantesBloqueo % 60,
@@ -689,47 +783,32 @@ export default function AdminPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-white/10 bg-stone-900/90 p-2.5">
-            {!cajaAbierta ? (
-              <>
-                <label className="flex items-center gap-2 px-2 text-xs text-stone-300">
-                  <span>Monto en caja (Bs):</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.5"
-                    required
-                    value={montoInicialInput}
-                    onChange={(e) => setMontoInicialInput(e.target.value)}
-                    placeholder="Ej. 50.00"
-                    className="w-28 rounded-xl border border-white/15 bg-stone-950 px-2.5 py-1.5 text-sm font-bold text-white placeholder:font-normal placeholder:text-stone-500"
-                  />
-                </label>
-                <button
-                  type="button"
-                  disabled={botonAbrirDeshabilitado}
-                  onClick={() => void handleAbrirCaja()}
-                  className="rounded-xl bg-emerald-400 px-4 py-2 text-xs font-black text-stone-950 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  {procesandoCaja
-                    ? "Abriendo..."
-                    : segundosRestantesBloqueo > 0
-                      ? `Bloqueado (${formatoCooldown})`
-                      : "🔓 Abrir caja"}
-                </button>
-              </>
+            {!hayJornadaAbierta ? (
+              <button
+                type="button"
+                disabled={procesandoCaja || segundosRestantesBloqueo > 0}
+                onClick={abrirModalAperturaPorPersona}
+                className="rounded-xl bg-emerald-400 px-4 py-2 text-xs font-black text-stone-950 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {procesandoCaja
+                  ? "Abriendo..."
+                  : segundosRestantesBloqueo > 0
+                    ? `Bloqueado (${formatoCooldown})`
+                    : "🔓 Abrir caja por persona"}
+              </button>
             ) : (
               <>
                 <div className="px-2 text-xs">
                   <span className="font-extrabold text-emerald-300">
-                    🟢 Caja abierta
+                    🟢 Jornada abierta ({cajasAbiertas.length} persona(s))
                   </span>
                   <span className="ml-2 text-stone-400">
-                    En caja inicial: {bs(cajaAbierta.montoInicial)}
+                    Inicial total: {bs(montoInicialTotalTurno)}
                   </span>
                 </div>
                 <button
                   type="button"
-                  disabled={botonCerrarDeshabilitado}
+                  disabled={procesandoCaja || segundosRestantesBloqueo > 0}
                   onClick={() => void abrirModalCierreConDetalle()}
                   className="rounded-xl bg-rose-500 px-4 py-2 text-xs font-black text-white transition hover:bg-rose-400 disabled:cursor-not-allowed disabled:opacity-45"
                 >
@@ -756,109 +835,198 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* Modal compacto y detallado al cerrar caja */}
-        {mostrandoCierreModal && cajaAbierta && (
+        {/* Modal de apertura individual por persona */}
+        {mostrandoAperturaModal && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-            <div className="w-full max-w-md space-y-4 rounded-3xl border border-white/10 bg-stone-900 p-6 shadow-2xl">
+            <div className="w-full max-w-lg space-y-4 rounded-3xl border border-white/10 bg-stone-900 p-6 shadow-2xl">
               <div>
-                <h3 className="text-lg font-black text-white">Cerrar caja</h3>
+                <h3 className="text-lg font-black text-white">
+                  Abrir caja por persona
+                </h3>
                 <p className="mt-0.5 text-xs text-stone-400">
-                  Resumen real del turno antes de cerrar:
+                  Asigna el monto inicial de cada mesero/cajero (puede ser 0, 2
+                  o más). Se guardará en su cierre individual.
                 </p>
               </div>
 
-              {cargandoResumenCierre || !resumenCierre ? (
-                <div className="h-36 animate-pulse rounded-2xl bg-stone-950" />
-              ) : (
-                <div className="space-y-3 rounded-2xl border border-white/[0.08] bg-stone-950 p-4 text-xs">
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div className="rounded-xl border border-emerald-400/25 bg-emerald-500/10 p-3">
-                      <p className="text-[11px] font-bold text-emerald-300">
-                        💵 En caja (Efectivo)
+              <div className="max-h-72 space-y-2.5 overflow-y-auto pr-1">
+                {personal.map((persona) => (
+                  <div
+                    key={persona.id}
+                    className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-stone-950 p-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-bold text-white">
+                        {persona.nombre}
                       </p>
-                      <p className="mt-1 text-base font-black tabular-nums text-white">
-                        {bs(resumenCierre.efectivoEnCaja)}
-                      </p>
-                      <p className="mt-0.5 text-[10px] text-stone-400">
-                        Ini. {bs(resumenCierre.montoInicial)} + Cob.{" "}
-                        {bs(resumenCierre.efectivoCobrado)} − Egr.{" "}
-                        {bs(resumenCierre.egresos)}
+                      <p className="text-[11px] uppercase text-stone-400">
+                        {persona.rol}
                       </p>
                     </div>
-
-                    <div className="rounded-xl border border-sky-400/25 bg-sky-500/10 p-3">
-                      <p className="text-[11px] font-bold text-sky-300">
-                        📱 En QR
-                      </p>
-                      <p className="mt-1 text-base font-black tabular-nums text-white">
-                        {bs(resumenCierre.totalQr)}
-                      </p>
-                      <p className="mt-0.5 text-[10px] text-stone-400">
-                        Cobros por QR del turno
-                      </p>
-                    </div>
+                    <label className="flex items-center gap-1.5 text-xs text-stone-300">
+                      <span>Bs</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.5"
+                        value={montosPorPersona[persona.id] ?? ""}
+                        onChange={(e) =>
+                          setMontosPorPersona((prev) => ({
+                            ...prev,
+                            [persona.id]: e.target.value,
+                          }))
+                        }
+                        placeholder="Ej. 0 o 2"
+                        className="w-24 rounded-xl border border-white/15 bg-stone-900 px-2.5 py-1.5 text-right text-sm font-bold text-white placeholder:font-normal placeholder:text-stone-500"
+                      />
+                    </label>
                   </div>
-
-                  <div className="flex items-center justify-between rounded-xl border border-amber-400/30 bg-amber-400/10 px-3.5 py-2.5">
-                    <span className="text-xs font-extrabold text-amber-200">
-                      💰 Total general (Efectivo en caja + QR)
-                    </span>
-                    <span className="text-base font-black tabular-nums text-amber-300">
-                      {bs(resumenCierre.efectivoEnCaja + resumenCierre.totalQr)}
-                    </span>
-                  </div>
-
-                  <div className="space-y-1.5 border-t border-white/[0.07] pt-3">
-                    <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
-                      Detalle de los dos restaurantes
-                    </p>
-                    <div className="flex items-center justify-between text-stone-200">
-                      <span>🔥 Churrasquería</span>
-                      <span className="font-black tabular-nums text-amber-300">
-                        {bs(resumenCierre.churrasqueriaBs)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-stone-200">
-                      <span>🍔 Hamburguesería</span>
-                      <span className="font-black tabular-nums text-orange-300">
-                        {bs(resumenCierre.hamburgueseriaBs)}
-                      </span>
-                    </div>
-                    {resumenCierre.bebidasCompartidasBs > 0 && (
-                      <div className="flex items-center justify-between text-stone-400">
-                        <span>🥤 Bebidas / Compartido</span>
-                        <span className="font-bold tabular-nums text-emerald-300">
-                          {bs(resumenCierre.bebidasCompartidasBs)}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
+                ))}
+              </div>
 
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setMostrandoCierreModal(false);
-                    setResumenCierre(null);
-                  }}
+                  onClick={() => setMostrandoAperturaModal(false)}
                   className="flex-1 rounded-xl border border-white/15 bg-stone-950 py-2.5 text-xs font-bold text-stone-300"
                 >
                   Cancelar
                 </button>
                 <button
                   type="button"
-                  disabled={procesandoCaja || cargandoResumenCierre}
-                  onClick={() => void handleConfirmarCierreCaja()}
-                  className="flex-1 rounded-xl bg-rose-500 py-2.5 text-xs font-black text-white hover:bg-rose-400 disabled:opacity-45"
+                  disabled={procesandoCaja || !todosMontosInicialesValidos}
+                  onClick={() => void handleConfirmarAperturaPorPersona()}
+                  className="flex-1 rounded-xl bg-emerald-400 py-2.5 text-xs font-black text-stone-950 hover:bg-emerald-300 disabled:opacity-45"
                 >
-                  {procesandoCaja ? "Cerrando..." : "Confirmar cierre"}
+                  {procesandoCaja ? "Abriendo..." : "Confirmar apertura"}
                 </button>
               </div>
             </div>
           </div>
         )}
+
+        {/* Modal externo de cierre por persona + cierre general */}
+        <ModalCierreJornada
+          abierto={mostrandoCierreModal && hayJornadaAbierta}
+          cajasTurno={cajasTurno}
+          resumenGeneral={resumenCierre}
+          cargandoResumen={cargandoResumenCierre}
+          mesasPendientesCount={mesasPendientesCount}
+          procesandoGeneral={procesandoCaja}
+          onCerrarModal={() => {
+            setMostrandoCierreModal(false);
+            setResumenCierre(null);
+          }}
+          onRefrescarTurno={cargarDashboardReal}
+          onConfirmarCierreGeneral={async ({
+            recibidoPorCajaId,
+            obsPorCajaId,
+            esperadoPorCajaId,
+          }) => {
+            setProcesandoCaja(true);
+            setAvisoCaja(null);
+            try {
+              const supabase = createClient();
+              const {
+                data: { user },
+              } = await supabase.auth.getUser();
+
+              const datos =
+                resumenCierre ??
+                (await calcularResumenTurno(
+                  cajasTurno,
+                  montoInicialTotalTurno,
+                ));
+              const totalVentasTurno = Number(
+                (
+                  datos.efectivoCobrado +
+                  datos.qrCobrado +
+                  datos.otrosCobrado
+                ).toFixed(2),
+              );
+              const cerradoIso = new Date().toISOString();
+
+              let totalRecibidoPersonas = 0;
+              let totalDiferenciaPersonas = 0;
+
+              for (const cajaPersona of cajasTurno) {
+                const contadoNum = Number(
+                  recibidoPorCajaId[cajaPersona.id] ?? 0,
+                );
+                const esperadoPersona = Number(
+                  (
+                    esperadoPorCajaId[cajaPersona.id] ??
+                    cajaPersona.montoInicial
+                  ).toFixed(2),
+                );
+                const difPersona = Number(
+                  (contadoNum - esperadoPersona).toFixed(2),
+                );
+                const obsTexto = (obsPorCajaId[cajaPersona.id] ?? "").trim();
+
+                totalRecibidoPersonas += contadoNum;
+                totalDiferenciaPersonas += difPersona;
+
+                const { error: errPersona } = await supabase
+                  .from("cierres_caja")
+                  .update({
+                    estado: "cerrado",
+                    cerrado_en: cerradoIso,
+                    cerrado_por: user?.id ?? null,
+                    efectivo_esperado: esperadoPersona,
+                    efectivo_contado: contadoNum,
+                    diferencia: difPersona,
+                    observaciones: obsTexto || null,
+                  })
+                  .eq("id", cajaPersona.id);
+
+                if (errPersona) throw errPersona;
+              }
+
+              await supabase
+                .from("operaciones_mesero")
+                .update({
+                  estado: "cerrada",
+                  cerrada_en: cerradoIso,
+                  cerro_sesion_en: cerradoIso,
+                })
+                .eq("estado", "abierta");
+
+              const resSesiones = await cerrarSesionesOperativosAlCerrarCaja();
+              if (resSesiones?.error) {
+                throw new Error(resSesiones.error);
+              }
+
+              // Dispara salida directa hacia /login en sesiones operativas activas
+              const canalCierre = supabase.channel("cierre-general-sesiones");
+              await canalCierre.send({
+                type: "broadcast",
+                event: "forzar_salida_operativos",
+                payload: { cerradoEn: cerradoIso },
+              });
+              await supabase.removeChannel(canalCierre);
+
+              setMostrandoCierreModal(false);
+              setResumenCierre(null);
+              setBloqueadoHastaMs(Date.now() + COOLDOWN_MS);
+              setAvisoCaja({
+                tipo: "ok",
+                texto: `Caja general cerrada · Sesiones operativas cerradas · Recibido personas: ${bs(totalRecibidoPersonas)} · Diferencia acumulada: ${bs(totalDiferenciaPersonas)} · Total ventas: ${bs(totalVentasTurno)}.`,
+              });
+              await cargarDashboardReal();
+            } catch (err) {
+              setAvisoCaja({
+                tipo: "error",
+                texto:
+                  err instanceof Error
+                    ? err.message
+                    : "No se pudo cerrar la caja general.",
+              });
+            } finally {
+              setProcesandoCaja(false);
+            }
+          }}
+        />
 
         {/* Título */}
         <div className="aparece" style={{ animationDelay: "60ms" }}>

@@ -51,7 +51,7 @@ async function verificarAdminActivo() {
 
   if (!adminProfile || !adminProfile.activo || adminProfile.rol !== "admin") {
     return {
-      error: "Solo el administrador puede gestionar credenciales." as const,
+      error: "Solo el administrador puede realizar esta acción." as const,
     };
   }
 
@@ -98,13 +98,14 @@ export async function loginConUsuario(formData: FormData) {
     };
   }
 
-  if (profile.rol === "cajera" || profile.rol === "mesero") {
+  if (profile.rol !== "admin") {
     try {
       const supabaseAdmin = getAdminSupabase();
       const { data: cajaAbierta, error: cajaErr } = await supabaseAdmin
         .from("cierres_caja")
         .select("id, estado, cerrado_en")
         .is("cerrado_en", null)
+        .neq("estado", "cerrado")
         .order("abierto_en", { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -117,22 +118,10 @@ export async function loginConUsuario(formData: FormData) {
         await supabase.auth.signOut();
         return {
           error:
-            "La caja aún no ha sido abierta por el administrador. Pide que abra caja para ingresar.",
+            "La caja está cerrada. Pide al administrador que abra caja para ingresar.",
         };
       }
-    } catch (err) {
-      console.error("Fallo verificando caja abierta:", err);
-      await supabase.auth.signOut();
-      return {
-        error:
-          "No se pudo verificar el estado de caja. Revisa la configuración del servidor.",
-      };
-    }
-  }
 
-  if (profile.rol === "mesero") {
-    try {
-      const supabaseAdmin = getAdminSupabase();
       const { data: opExistente } = await supabaseAdmin
         .from("operaciones_mesero")
         .select("id")
@@ -149,11 +138,13 @@ export async function loginConUsuario(formData: FormData) {
           abierta_en: new Date().toISOString(),
         });
       }
-    } catch (opErr) {
-      console.error(
-        "No se pudo registrar operación automática de mesero:",
-        opErr,
-      );
+    } catch (err) {
+      console.error("Fallo verificando caja abierta o registrando ingreso:", err);
+      await supabase.auth.signOut();
+      return {
+        error:
+          "No se pudo verificar el estado de caja. Revisa la configuración del servidor.",
+      };
     }
   }
 
@@ -161,9 +152,79 @@ export async function loginConUsuario(formData: FormData) {
 }
 
 export async function cerrarSesion() {
-  const supabase = await createClient();
-  await supabase.auth.signOut();
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (user) {
+      const supabaseAdmin = getAdminSupabase();
+      const ahoraIso = new Date().toISOString();
+      await supabaseAdmin
+        .from("operaciones_mesero")
+        .update({
+          estado: "cerrada",
+          cerrada_en: ahoraIso,
+          cerro_sesion_en: ahoraIso,
+        })
+        .eq("mesero_id", user.id)
+        .eq("estado", "abierta");
+    }
+
+    await supabase.auth.signOut();
+  } catch (err) {
+    console.error("Error al cerrar sesión:", err);
+  }
+
   redirect("/login");
+}
+
+/**
+ * Al cerrar la caja general, cierra automáticamente las operaciones y sesiones
+ * de TODOS los usuarios operativos (distintos de 'admin') para evitar que queden
+ * colgados o trabajando después del cierre.
+ */
+export async function cerrarSesionesOperativosAlCerrarCaja() {
+  const authCheck = await verificarAdminActivo();
+  if ("error" in authCheck) return { error: authCheck.error };
+
+  try {
+    const supabaseAdmin = getAdminSupabase();
+    const ahoraIso = new Date().toISOString();
+
+    await supabaseAdmin
+      .from("operaciones_mesero")
+      .update({
+        estado: "cerrada",
+        cerrada_en: ahoraIso,
+        cerro_sesion_en: ahoraIso,
+      })
+      .eq("estado", "abierta");
+
+    const { data: operativos } = await supabaseAdmin
+      .from("profiles")
+      .select("id, rol, activo")
+      .neq("rol", "admin");
+
+    for (const op of operativos ?? []) {
+      const uid = String(op.id);
+      // Cierra sesiones activas en Auth sin desactivar el perfil permanentemente
+      await supabaseAdmin.auth.admin.signOut(uid, "global").catch(() => null);
+    }
+
+    revalidatePath("/meseros");
+    revalidatePath("/caja");
+    revalidatePath("/admin");
+    return { success: true };
+  } catch (err) {
+    return {
+      error:
+        err instanceof Error
+          ? err.message
+          : "No se pudieron cerrar las sesiones del personal operativo.",
+    };
+  }
 }
 
 export async function crearUsuarioPersonal(input: {

@@ -6,6 +6,7 @@ import { createClient } from "@/lib/supabase/client";
 import { obtenerInfoHoraBolivia } from "@/lib/hora-bolivia";
 import { registrarYcerrarSesionMesero } from "@/actions/operaciones.actions";
 import { marcarMesaLimpia } from "@/actions/ventas-mesas.actions";
+import { cobrarCuentaEnCaja } from "@/actions/caja.actions";
 import {
   ModalSelectorMesa,
   type MesaSelectorItem,
@@ -13,6 +14,7 @@ import {
 import {
   ModalMenuComanda,
   type CategoriaComanda,
+  type MeseroOpcion,
   type PedidoComanda,
   type ProductoComanda,
 } from "@/components/meseros/ModalMenuComanda";
@@ -22,10 +24,18 @@ type Stats = {
   mesasHoy: number;
   localHoy: number;
   llevarHoy: number;
-  propinasBs: number;
+  bolsaPropinaGrupalBs: number;
   fueraHorario: boolean;
   horaBo: string;
 };
+
+type PerfilOperador = {
+  id: string;
+  nombre: string;
+  username?: string | null;
+};
+
+type MetodoCobro = "efectivo" | "qr" | "mixto";
 
 const META_MESAS_DIA = 15;
 
@@ -52,12 +62,13 @@ const nomMesa = (m: Pick<MesaSelectorItem, "nombre" | "numero">) =>
 export default function MeseroDashboardPage() {
   const router = useRouter();
   const [userId, setUserId] = useState("");
+  const [perfiles, setPerfiles] = useState<PerfilOperador[]>([]);
   const [stats, setStats] = useState<Stats>({
     nombre: "Mesero",
     mesasHoy: 0,
     localHoy: 0,
     llevarHoy: 0,
-    propinasBs: 0,
+    bolsaPropinaGrupalBs: 0,
     fueraHorario: false,
     horaBo: "",
   });
@@ -70,6 +81,15 @@ export default function MeseroDashboardPage() {
   const [abrirComanda, setAbrirComanda] = useState(false);
   const [mesaActiva, setMesaActiva] = useState<MesaSelectorItem | null>(null);
   const [esLlevar, setEsLlevar] = useState(false);
+
+  // Modal de cobro directo de la mesa propia con el usuario autenticado
+  const [mesaCobro, setMesaCobro] = useState<MesaSelectorItem | null>(null);
+  const [metodoPago, setMetodoPago] = useState<MetodoCobro>("efectivo");
+  const [propinaInput, setPropinaInput] = useState("");
+  const [montoPagadoInput, setMontoPagadoInput] = useState("");
+  const [mixtoEfectivoInput, setMixtoEfectivoInput] = useState("");
+  const [mixtoQrInput, setMixtoQrInput] = useState("");
+  const [passwordCobradorInput, setPasswordCobradorInput] = useState("");
 
   const [modalSalir, setModalSalir] = useState<boolean>(false);
   const [motivo, setMotivo] = useState("");
@@ -95,8 +115,9 @@ export default function MeseroDashboardPage() {
 
     const [
       { data: prof },
+      { data: perfTodos },
       { data: pHoy },
-      { data: cHoy },
+      { data: cGrupalHoy },
       { data: mData },
       { data: catData },
       { data: prodData },
@@ -105,6 +126,11 @@ export default function MeseroDashboardPage() {
     ] = await Promise.all([
       supabase.from("profiles").select("nombre").eq("id", user.id).single(),
       supabase
+        .from("profiles")
+        .select("id, nombre, username")
+        .neq("activo", false)
+        .order("nombre", { ascending: true }),
+      supabase
         .from("pedidos")
         .select("id, origen, mesa_id")
         .eq("mesero_id", user.id)
@@ -112,7 +138,6 @@ export default function MeseroDashboardPage() {
       supabase
         .from("cobros")
         .select("propina")
-        .eq("mesero_id", user.id)
         .gte("created_at", `${bo.fechaBolivia}T00:00:00.000-04:00`),
       supabase
         .from("mesas")
@@ -145,14 +170,19 @@ export default function MeseroDashboardPage() {
     const hoy = pHoy ?? [];
 
     setStats({
-      nombre: prof?.nombre || user.email || "Mesero",
+      nombre: prof?.nombre || user.email || "Operador",
       mesasHoy: new Set(hoy.map((x) => x.mesa_id).filter(Boolean)).size,
       localHoy: hoy.filter((x) => x.origen === "salon").length,
       llevarHoy: hoy.filter((x) => x.origen !== "salon").length,
-      propinasBs: (cHoy ?? []).reduce((a, b) => a + Number(b.propina || 0), 0),
+      bolsaPropinaGrupalBs: (cGrupalHoy ?? []).reduce(
+        (a, b) => a + Number(b.propina || 0),
+        0,
+      ),
       fueraHorario: bo.fueraDeHorario,
       horaBo: bo.horaBoliviaTexto,
     });
+
+    setPerfiles((perfTodos ?? []) as PerfilOperador[]);
 
     const detMap = new Map<string, PedidoComanda["items"]>();
     (dAct ?? []).forEach((d) => {
@@ -187,7 +217,7 @@ export default function MeseroDashboardPage() {
     void cargarDatos();
     const supabase = createClient();
     const canal = supabase
-      .channel("mesero-rt-dashboard")
+      .channel("mesero-cajero-unificado-rt")
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "mesas" },
@@ -203,6 +233,11 @@ export default function MeseroDashboardPage() {
         { event: "*", schema: "public", table: "detalle_pedidos" },
         cargarDatos,
       )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "cobros" },
+        cargarDatos,
+      )
       .subscribe();
     return () => {
       void supabase.removeChannel(canal);
@@ -211,7 +246,7 @@ export default function MeseroDashboardPage() {
 
   useEffect(() => {
     if (!aviso) return;
-    const t = setTimeout(() => setAviso(null), 2000);
+    const t = setTimeout(() => setAviso(null), 2800);
     return () => clearTimeout(t);
   }, [aviso]);
 
@@ -221,9 +256,36 @@ export default function MeseroDashboardPage() {
       setAbrirMesas(true);
       return;
     }
+    if (mesa && mesa.mesero_actual_id && mesa.mesero_actual_id !== userId) {
+      setAviso({
+        tipo: "alerta",
+        texto:
+          "Solo puedes gestionar tus propias mesas desde este panel. Si hay un relevo, se gestiona en Caja.",
+      });
+      return;
+    }
     setMesaActiva(mesa);
     setEsLlevar(llevar);
     setAbrirComanda(true);
+  }
+
+  function abrirCobroEnMesa(mesa: MesaSelectorItem) {
+    if (mesa.mesero_actual_id && mesa.mesero_actual_id !== userId) {
+      setAviso({
+        tipo: "alerta",
+        texto: "Solo puedes cobrar las mesas que están a tu cargo.",
+      });
+      return;
+    }
+    const ped = pedidos.find((p) => p.mesa_id === mesa.id);
+    const totalBase = Number(ped?.total || 0);
+    setMetodoPago("efectivo");
+    setPropinaInput("");
+    setMontoPagadoInput(totalBase > 0 ? totalBase.toFixed(2) : "");
+    setMixtoEfectivoInput("");
+    setMixtoQrInput("");
+    setPasswordCobradorInput("");
+    setMesaCobro(mesa);
   }
 
   const misMesas = mesas.filter(
@@ -233,6 +295,7 @@ export default function MeseroDashboardPage() {
       !m.unida_con_id &&
       m.mesero_actual_id === userId,
   );
+
   const pct = Math.min(
     100,
     Math.round((stats.mesasHoy / META_MESAS_DIA) * 100),
@@ -240,6 +303,96 @@ export default function MeseroDashboardPage() {
   const radio = 52;
   const circ = 2 * Math.PI * radio;
   const offset = circ * (1 - pct / 100);
+
+  const pedidoCobro = mesaCobro
+    ? (pedidos.find((p) => p.mesa_id === mesaCobro.id) ?? null)
+    : null;
+  const subtotalCobro = Number(pedidoCobro?.total || 0);
+  const propinaCobroNum = Math.max(0, Number(propinaInput) || 0);
+  const totalCobroNum = subtotalCobro + propinaCobroNum;
+
+  const meserosOpciones: MeseroOpcion[] = perfiles.map((p) => ({
+    id: p.id,
+    nombre: p.nombre,
+  }));
+
+  function handleConfirmarCobroPropiaMesa(e: React.FormEvent) {
+    e.preventDefault();
+    if (!pedidoCobro || !mesaCobro || !userId) return;
+
+    const efNum = Math.max(0, Number(mixtoEfectivoInput) || 0);
+    const qrNum = Math.max(0, Number(mixtoQrInput) || 0);
+    if (
+      metodoPago === "mixto" &&
+      Math.abs(efNum + qrNum - totalCobroNum) > 0.009
+    ) {
+      setAviso({
+        tipo: "error",
+        texto: `El pago mixto debe sumar Bs ${totalCobroNum.toFixed(2)}.`,
+      });
+      return;
+    }
+
+    const perfilActual = perfiles.find((p) => p.id === userId);
+    const duenoMesaId =
+      pedidoCobro.mesero_id || mesaCobro.mesero_actual_id || userId;
+
+    startTransition(async () => {
+      const metodoEnvio = metodoPago === "mixto" ? "efectivo" : metodoPago;
+      const res = await cobrarCuentaEnCaja({
+        pedidoId: pedidoCobro.id,
+        metodo: metodoEnvio,
+        propina: propinaCobroNum,
+        password: "",
+        cobradorId: userId,
+        usernameCobrador: perfilActual?.username ?? null,
+        asumeResponsabilidadRelevo: false,
+        motivoRelevo: null,
+      });
+
+      if (res?.error) {
+        setAviso({ tipo: "error", texto: res.error });
+        return;
+      }
+
+      if (metodoPago === "mixto" && efNum > 0 && qrNum > 0) {
+        const supabase = createClient();
+        await supabase.from("cobros").delete().eq("pedido_id", pedidoCobro.id);
+        await supabase.from("cobros").insert([
+          {
+            pedido_id: pedidoCobro.id,
+            mesero_id: duenoMesaId,
+            registrado_por: userId,
+            metodo: "efectivo",
+            monto: efNum,
+            propina: propinaCobroNum,
+            validado_en_caja: true,
+            validado_por: userId,
+            validado_en: new Date().toISOString(),
+          },
+          {
+            pedido_id: pedidoCobro.id,
+            mesero_id: duenoMesaId,
+            registrado_por: userId,
+            metodo: "qr",
+            monto: qrNum,
+            propina: 0,
+            validado_en_caja: true,
+            validado_por: userId,
+            validado_en: new Date().toISOString(),
+          },
+        ]);
+      }
+
+      setMesaCobro(null);
+      setAviso({
+        tipo: "ok",
+        texto: `Cobro registrado en ${nomMesa(mesaCobro)} a nombre de ${stats.nombre}.`,
+      });
+      await cargarDatos();
+      router.refresh();
+    });
+  }
 
   return (
     <div className="min-h-dvh bg-stone-950 text-stone-100">
@@ -250,7 +403,7 @@ export default function MeseroDashboardPage() {
           </div>
           <div className="min-w-0 flex-1">
             <h1 className="truncate text-base font-extrabold text-white sm:text-lg">
-              Hola, {stats.nombre}
+              Hola, {stats.nombre} · Mesero y Cajero
             </h1>
             <p className="truncate text-[11px] text-stone-400 sm:text-xs">
               <span className="tabular-nums">{stats.horaBo || "--:--:--"}</span>{" "}
@@ -296,7 +449,7 @@ export default function MeseroDashboardPage() {
               <div>
                 <p className="text-base font-black sm:text-lg">Mesas</p>
                 <p className="text-xs font-semibold opacity-85">
-                  Elegir sector y mesa
+                  Atender o cobrar mesa
                 </p>
               </div>
             </button>
@@ -323,7 +476,7 @@ export default function MeseroDashboardPage() {
                   Mis mesas ({misMesas.length})
                 </h2>
                 <p className="text-xs text-stone-400">
-                  Toca una mesa para sumar platos o bebidas al toque.
+                  Solo tus mesas: agrega pedidos o cobra con tu usuario.
                 </p>
               </div>
               <span className="rounded-full bg-emerald-400/10 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
@@ -340,11 +493,9 @@ export default function MeseroDashboardPage() {
                 {misMesas.map((m) => {
                   const ped = pedidos.find((p) => p.mesa_id === m.id);
                   return (
-                    <button
+                    <div
                       key={m.id}
-                      type="button"
-                      onClick={() => pedirOperacion(m, false)}
-                      className="flex min-h-[112px] flex-col justify-between gap-2.5 rounded-2xl border border-white/10 bg-stone-950 p-4 text-left transition active:scale-[0.98] hover:border-amber-400/60"
+                      className="flex min-h-[124px] flex-col justify-between gap-2.5 rounded-2xl border border-white/10 bg-stone-950 p-4"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div>
@@ -379,10 +530,28 @@ export default function MeseroDashboardPage() {
                           </p>
                         ))}
                       </div>
-                      <div className="pt-1 text-right text-sm font-black tabular-nums text-amber-300">
-                        Bs {Number(ped?.total || 0).toFixed(2)}
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <span className="text-sm font-black tabular-nums text-amber-300">
+                          Bs {Number(ped?.total || 0).toFixed(2)}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => pedirOperacion(m, false)}
+                            className="rounded-xl border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/10"
+                          >
+                            + Pedir
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => abrirCobroEnMesa(m)}
+                            className="rounded-xl bg-emerald-400 px-3 py-1.5 text-xs font-black text-stone-950 hover:brightness-110"
+                          >
+                            Cobrar
+                          </button>
+                        </div>
                       </div>
-                    </button>
+                    </div>
                   );
                 })}
               </div>
@@ -448,9 +617,13 @@ export default function MeseroDashboardPage() {
                   </p>
                 </div>
                 <div>
-                  <p className="text-[11px] text-stone-400">Tus propinas</p>
+                  <p className="text-[11px] text-stone-400">
+                    Propinas grupales (bolsa)
+                  </p>
                   <p className="text-xl font-black tabular-nums text-emerald-300">
-                    {cargando ? "—" : `Bs ${stats.propinasBs.toFixed(2)}`}
+                    {cargando
+                      ? "—"
+                      : `Bs ${stats.bolsaPropinaGrupalBs.toFixed(2)}`}
                   </p>
                 </div>
               </div>
@@ -486,6 +659,13 @@ export default function MeseroDashboardPage() {
         mesas={mesas}
         onElegirMesa={(m) => {
           setAbrirMesas(false);
+          if (m.mesero_actual_id && m.mesero_actual_id !== userId) {
+            setAviso({
+              tipo: "alerta",
+              texto: `${nomMesa(m)} pertenece a otro mesero.`,
+            });
+            return;
+          }
           setMesaActiva(m);
           setEsLlevar(false);
           setAbrirComanda(true);
@@ -509,6 +689,7 @@ export default function MeseroDashboardPage() {
         onCerrar={() => setAbrirComanda(false)}
         mesaActiva={mesaActiva}
         todasLasMesas={mesas}
+        meseros={meserosOpciones}
         esLlevar={esLlevar}
         categorias={categorias}
         productos={productos}
@@ -516,6 +697,122 @@ export default function MeseroDashboardPage() {
         onPedidoActualizado={cargarDatos}
         onNotificar={(msg) => setAviso(msg)}
       />
+
+      {/* Modal de cobro directo de tu mesa con tu propio usuario */}
+      {mesaCobro && pedidoCobro && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          onClick={() => setMesaCobro(null)}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleConfirmarCobroPropiaMesa}
+            className="max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto rounded-3xl border border-white/10 bg-stone-900 p-6"
+          >
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="text-lg font-black text-white">
+                  Cobrar {nomMesa(mesaCobro)}
+                </h3>
+                <p className="text-xs text-stone-400">
+                  Consumo: Bs {subtotalCobro.toFixed(2)} · Total: Bs{" "}
+                  <span className="font-extrabold text-emerald-300">
+                    {totalCobroNum.toFixed(2)}
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMesaCobro(null)}
+                className="rounded-lg bg-white/10 px-2.5 py-1 text-xs font-bold text-white"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              {(["efectivo", "qr", "mixto"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setMetodoPago(m)}
+                  className={`rounded-xl border py-2.5 text-xs font-black uppercase ${
+                    metodoPago === m
+                      ? "border-amber-400 bg-amber-400 text-stone-950"
+                      : "border-white/10 bg-stone-950 text-stone-300"
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+
+            {metodoPago === "mixto" ? (
+              <div className="grid grid-cols-2 gap-2.5">
+                <input
+                  type="number"
+                  step="0.01"
+                  value={mixtoEfectivoInput}
+                  onChange={(e) => setMixtoEfectivoInput(e.target.value)}
+                  placeholder="Efectivo Bs"
+                  className="rounded-xl border border-white/10 bg-stone-950 px-3 py-2 text-xs text-white"
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  value={mixtoQrInput}
+                  onChange={(e) => setMixtoQrInput(e.target.value)}
+                  placeholder="QR Bs"
+                  className="rounded-xl border border-white/10 bg-stone-950 px-3 py-2 text-xs text-white"
+                />
+              </div>
+            ) : (
+              metodoPago === "efectivo" && (
+                <input
+                  type="number"
+                  step="0.5"
+                  value={montoPagadoInput}
+                  onChange={(e) => setMontoPagadoInput(e.target.value)}
+                  placeholder="Cliente paga con (Bs)"
+                  className="w-full rounded-xl border border-white/10 bg-stone-950 px-3 py-2 text-xs text-white"
+                />
+              )
+            )}
+
+            <div className="space-y-1">
+              <label className="block text-xs font-bold text-stone-300">
+                Propina para bolsa grupal (Bs)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="0.5"
+                value={propinaInput}
+                onChange={(e) => setPropinaInput(e.target.value)}
+                placeholder="0.00"
+                className="w-full rounded-xl border border-white/10 bg-stone-950 px-3 py-2 text-xs text-white"
+              />
+            </div>
+
+            <div className="rounded-2xl border border-emerald-400/25 bg-stone-950 p-3 text-xs">
+              <p className="font-extrabold text-emerald-300">
+                Responsable: {stats.nombre}
+              </p>
+              <p className="mt-0.5 text-[11px] text-stone-400">
+                Se cobrará directo con tu sesión iniciada en esta mesa.
+              </p>
+            </div>
+
+            <button
+              type="submit"
+              disabled={isPending}
+              className="w-full rounded-2xl bg-gradient-to-r from-amber-400 to-orange-500 py-3 text-xs font-black text-stone-950"
+            >
+              {isPending ? "Confirmando..." : "Confirmar cobro"}
+            </button>
+          </form>
+        </div>
+      )}
 
       {modalSalir === true && (
         <div

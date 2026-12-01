@@ -8,8 +8,8 @@ import { createClient } from "@/lib/supabase/client";
 const navPrincipal = [
   { label: "Croquis y cobros", href: "/caja", icon: "🪑" },
   { label: "Ventas", href: "/caja/ventas", icon: "🧾" },
-  { label: "Stock rápido", href: "/caja/stock-rapido", icon: "📦" },
-  { label: "Cierre de turno", href: "/caja/cierre-turno", icon: "🧾" },
+  { label: "Para llevar", href: "/caja/llevar", icon: "🛍️" },
+  { label: "Estación de impresión", href: "/caja/impresion", icon: "🖨️" },
 ];
 
 function saludoHora(h: number) {
@@ -115,8 +115,9 @@ function CajaContenido({ children }: { children: ReactNode }) {
     }
   }
 
+  const esPantallaImpresion = pathname.startsWith("/caja/impresion");
   const bloqueadoPorCajaCerrada =
-    rolUsuario !== "admin" && cajaAbierta === false;
+    !esPantallaImpresion && rolUsuario !== "admin" && cajaAbierta === false;
 
   return (
     <div className="flex min-h-dvh flex-col bg-stone-950 text-stone-100 md:flex-row">

@@ -19,10 +19,10 @@ type IconName =
   | "inicio"
   | "mesas"
   | "llevar"
+  | "caja"
   | "rendicion"
   | "salir"
-  | "admin"
-  | "caja";
+  | "admin";
 
 const iconPaths: Record<IconName, ReactNode> = {
   inicio: (
@@ -40,6 +40,12 @@ const iconPaths: Record<IconName, ReactNode> = {
       <path d="M9 8a3 3 0 0 1 6 0" />
     </>
   ),
+  caja: (
+    <>
+      <rect x="4" y="10" width="16" height="10" rx="2" />
+      <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+    </>
+  ),
   rendicion: (
     <>
       <rect x="5" y="4" width="14" height="17" rx="2" />
@@ -50,12 +56,6 @@ const iconPaths: Record<IconName, ReactNode> = {
     <path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 8l-4 4 4 4M6 12h11" />
   ),
   admin: <path d="m3 8 4.5 4L12 5l4.5 7L21 8l-2 11H5z" />,
-  caja: (
-    <>
-      <rect x="4" y="10" width="16" height="10" rx="2" />
-      <path d="M8 10V7a4 4 0 0 1 8 0v3" />
-    </>
-  ),
 };
 
 function Icon({
@@ -81,18 +81,19 @@ function Icon({
 }
 
 /* ------------------------------------------------------------------ */
-/* Navegación                                                          */
+/* Navegación unificada (Mesero + Cajero en el mismo panel)           */
 /* ------------------------------------------------------------------ */
 
 const navMesero: { label: string; href: string; icon: IconName }[] = [
   { label: "Inicio", href: "/meseros", icon: "inicio" },
   { label: "Mesas", href: "/meseros/mesas", icon: "mesas" },
   { label: "Llevar", href: "/meseros/mesas?tipo=llevar", icon: "llevar" },
+  { label: "Caja", href: "/caja", icon: "caja" },
   { label: "Rendición", href: "/meseros/mi-rendicion", icon: "rendicion" },
 ];
 
 /* ------------------------------------------------------------------ */
-/* Confirmación de cierre de sesión                                    */
+/* Confirmación de cierre de sesión manual                             */
 /* ------------------------------------------------------------------ */
 
 function ConfirmarSalida({
@@ -199,6 +200,7 @@ function MeserosContenido({ children }: { children: ReactNode }) {
           .from("cierres_caja")
           .select("id")
           .is("cerrado_en", null)
+          .neq("estado", "cerrado")
           .order("abierto_en", { ascending: false })
           .limit(1)
           .maybeSingle(),
@@ -217,7 +219,24 @@ function MeserosContenido({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // "Mesas" y "Llevar" comparten ruta: se distinguen por ?tipo=llevar
+  useEffect(() => {
+    if (!rolUsuario || rolUsuario === "admin") return;
+
+    const supabase = createClient();
+    const canal = supabase
+      .channel("cierre-general-sesiones")
+      .on("broadcast", { event: "forzar_salida_operativos" }, () => {
+        void supabase.auth.signOut().finally(() => {
+          window.location.replace("/login");
+        });
+      })
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(canal);
+    };
+  }, [rolUsuario]);
+
   const isActive = (href: string) => {
     const [base, query] = href.split("?");
     if (base === "/meseros") return pathname === "/meseros";
@@ -233,8 +252,10 @@ function MeserosContenido({ children }: { children: ReactNode }) {
     if (saliendo) return;
     setSaliendo(true);
     try {
+      const supabase = createClient();
+      await supabase.auth.signOut().catch(() => null);
       await fetch("/api/auth/signout", { method: "POST" }).catch(() => null);
-      router.push("/login");
+      window.location.replace("/login");
       router.refresh();
     } finally {
       setSaliendo(false);
@@ -260,11 +281,11 @@ function MeserosContenido({ children }: { children: ReactNode }) {
             <p className="truncate text-sm font-bold text-white">
               La Caprichosa
             </p>
-            <p className="text-xs text-stone-400">Panel de meseros</p>
+            <p className="text-xs text-stone-400">Mesero y cajero unificado</p>
           </div>
         </div>
 
-        <nav aria-label="Navegación del mesero" className="flex-1 px-3 py-2">
+        <nav aria-label="Navegación operativa" className="flex-1 px-3 py-2">
           <ul className="space-y-1">
             {navMesero.map((item) => {
               const active = isActive(item.href);
@@ -359,7 +380,7 @@ function MeserosContenido({ children }: { children: ReactNode }) {
 
         {esAdmin && (
           <div className="border-b border-amber-400/20 bg-amber-400/[0.06] px-4 py-1.5 text-center text-xs text-amber-200 lg:text-left">
-            Vista previa como mesero
+            Vista previa como mesero-cajero
           </div>
         )}
 
@@ -375,7 +396,7 @@ function MeserosContenido({ children }: { children: ReactNode }) {
               </h1>
               <p className="mt-2 text-sm leading-relaxed text-stone-400">
                 El administrador debe abrir la caja con su monto inicial antes
-                de que puedas tomar pedidos.
+                de que puedas tomar pedidos o cobrar.
               </p>
               <button
                 type="button"
@@ -391,12 +412,12 @@ function MeserosContenido({ children }: { children: ReactNode }) {
         </main>
       </div>
 
-      {/* ============ Barra inferior (celular): solo navegación ============ */}
+      {/* ============ Barra inferior (celular) ============ */}
       <nav
-        aria-label="Navegación del mesero"
+        aria-label="Navegación operativa"
         className="fixed inset-x-0 bottom-0 z-30 border-t border-white/[0.08] bg-stone-950/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl lg:hidden"
       >
-        <ul className="mx-auto grid max-w-xl grid-cols-4">
+        <ul className="mx-auto grid max-w-xl grid-cols-5">
           {navMesero.map((item) => {
             const active = isActive(item.href);
             return (
@@ -411,7 +432,7 @@ function MeserosContenido({ children }: { children: ReactNode }) {
                   }`}
                 >
                   {active && (
-                    <span className="absolute inset-x-6 top-0 h-0.5 rounded-b-full bg-amber-400" />
+                    <span className="absolute inset-x-4 top-0 h-0.5 rounded-b-full bg-amber-400" />
                   )}
                   <Icon name={item.icon} className="h-[22px] w-[22px]" />
                   <span>{item.label}</span>
@@ -437,7 +458,7 @@ export default function MeserosLayout({ children }: { children: ReactNode }) {
     <Suspense
       fallback={
         <div className="grid min-h-dvh place-items-center bg-stone-950 text-sm text-stone-400">
-          Cargando panel de meseros…
+          Cargando panel operativo…
         </div>
       }
     >

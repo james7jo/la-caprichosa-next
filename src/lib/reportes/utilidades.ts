@@ -40,7 +40,10 @@ export function fechaBo(d?: Date): string {
 
 export function sumarDias(fecha: string, dias: number): string {
   const [y, m, d] = fecha.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, d + dias)).toISOString().slice(0, 10);
+  const dt = new Date(0);
+  dt.setUTCFullYear(y, m - 1, d + dias);
+  dt.setUTCHours(12, 0, 0, 0);
+  return dt.toISOString().slice(0, 10);
 }
 
 export const inicioDia = (fecha: string) => `${fecha}T00:00:00${OFFSET_BO}`;
@@ -63,9 +66,10 @@ export const deInputLocalFin = (v: string) => `${v}:59${OFFSET_BO}`;
 
 export function rangoPreset(
   preset: Exclude<PresetRango, "personalizado">,
-  ahora: Date,
+  ahora?: Date,
 ): Rango {
-  const hoy = fechaBo(ahora);
+  const base = ahora ?? new Date();
+  const hoy = fechaBo(base);
   switch (preset) {
     case "hoy":
       return { desde: inicioDia(hoy), hasta: finDia(hoy) };
@@ -75,15 +79,15 @@ export function rangoPreset(
     }
     case "3h":
       return {
-        desde: isoBo(new Date(ahora.getTime() - 3 * 3600000)),
-        hasta: isoBo(new Date(ahora.getTime() + 60000)),
+        desde: isoBo(new Date(base.getTime() - 3 * 3600000)),
+        hasta: isoBo(new Date(base.getTime() + 60000)),
       };
     case "semana": {
       const [y, m, d] = hoy.split("-").map(Number);
       const dt = new Date(0);
       dt.setUTCFullYear(y, m - 1, d);
       dt.setUTCHours(12, 0, 0, 0);
-      const dow = dt.getUTCDay();
+      const dow = dt.getUTCDay(); // 0 = domingo
       const lunes = sumarDias(hoy, -((dow + 6) % 7));
       return { desde: inicioDia(lunes), hasta: finDia(hoy) };
     }
@@ -151,8 +155,8 @@ const RE_PARRILLA =
   /(churrasco|parrilla|asado|bife|matambre|chuleta|tomahawk|fest[ií]n|parrillada)/;
 
 /**
-- Regla del negocio: bebidas/sodas se reparten 50/50 entre los dos negocios.
-- Parrilla = churrasquería. El resto = hamburguesería.
+ * Regla del negocio: bebidas/sodas se reparten 50/50 entre los dos negocios.
+ * Parrilla = churrasquería. El resto = hamburguesería.
  */
 export function clasificarItem(
   lineaNegocio: string | null,
@@ -176,12 +180,15 @@ export function clasificarItem(
   return "hamburgueseria";
 }
 
-export function negocioDeTexto(t: string | null | undefined): Negocio | "general" {
+export function negocioDeTexto(
+  t: string | null | undefined,
+): Negocio | "general" {
   const x = (t || "").toLowerCase();
   if (x.includes("hamb") || x.includes("burger")) return "hamburgueseria";
   if (x.includes("parr") || x.includes("churr")) return "churrasqueria";
   return "general";
 }
+
 export type CobroAgrupadoPedido = {
   pedidoId: string | null;
   metodos: string[];
@@ -203,7 +210,8 @@ export function agruparCobrosPorPedido<
   const mapa = new Map<string, CobroAgrupadoPedido>();
 
   cobros.forEach((c) => {
-    const clave = c.pedido_id ?? `sin-pedido-${Math.random().toString(36).slice(2, 8)}`;
+    const clave =
+      c.pedido_id ?? `sin-pedido-${Math.random().toString(36).slice(2, 8)}`;
     const actual = mapa.get(clave) ?? {
       pedidoId: c.pedido_id,
       metodos: [],

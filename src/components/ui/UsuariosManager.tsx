@@ -18,6 +18,13 @@ export type UsuarioPerfil = {
   avatar_url?: string | null;
 };
 
+type CredencialSesion = {
+  nombre: string;
+  username: string;
+  password: string;
+  rol: string;
+};
+
 // text-base en celular evita el zoom automático de iOS al tocar un campo
 const inputCls =
   "w-full rounded-xl border border-white/10 bg-stone-950 px-3.5 py-3 text-base text-white placeholder:text-stone-600 transition focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/20 sm:py-2.5 sm:text-sm";
@@ -27,6 +34,16 @@ const fileCls =
   "block w-full text-xs text-stone-300 file:mr-3 file:rounded-xl file:border-0 file:bg-amber-500/20 file:px-3 file:py-2 file:text-xs file:font-bold file:text-amber-300 hover:file:bg-amber-500/30";
 const cardCls =
   "rounded-3xl border border-white/[0.07] bg-gradient-to-b from-stone-900 to-stone-900/60 shadow-lg shadow-black/20";
+
+function formatearTextoCredenciales(cred: CredencialSesion): string {
+  return [
+    "Credenciales de acceso",
+    `Nombre: ${cred.nombre}`,
+    `Usuario: ${cred.username}`,
+    `Contraseña: ${cred.password}`,
+    `Rol: ${cred.rol}`,
+  ].join("\n");
+}
 
 async function subirFotoAvatar(file: File, handle: string): Promise<string> {
   const supabase = createClient();
@@ -57,6 +74,13 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
   const [filtroEstado, setFiltroEstado] = useState<
     "todos" | "activos" | "inactivos"
   >("todos");
+
+  // Claves registradas en esta sesión al crear o cambiar contraseña
+  const [clavesPorUsuario, setClavesPorUsuario] = useState<
+    Record<string, CredencialSesion>
+  >({});
+  const [ultimaCredencial, setUltimaCredencial] =
+    useState<CredencialSesion | null>(null);
 
   // Estado para crear
   const [nombre, setNombre] = useState("");
@@ -104,6 +128,67 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
     router.refresh();
   }
 
+  function construirCredencialParaUsuario(u: UsuarioPerfil): CredencialSesion {
+    const guardada =
+      clavesPorUsuario[u.id] || clavesPorUsuario[u.username.toLowerCase()];
+    if (guardada) {
+      return {
+        ...guardada,
+        nombre: u.nombre,
+        username: u.username,
+        rol: u.rol,
+      };
+    }
+    return {
+      nombre: u.nombre,
+      username: u.username,
+      password: "(asigna o crea con clave para copiarla)",
+      rol: u.rol,
+    };
+  }
+
+  async function copiarCredenciales(cred: CredencialSesion) {
+    const texto = formatearTextoCredenciales(cred);
+    try {
+      await navigator.clipboard.writeText(texto);
+      setMensaje({
+        tipo: "ok",
+        texto: `Credenciales de @${cred.username} copiadas.`,
+      });
+    } catch {
+      const area = document.createElement("textarea");
+      area.value = texto;
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand("copy");
+      document.body.removeChild(area);
+      setMensaje({
+        tipo: "ok",
+        texto: `Credenciales de @${cred.username} copiadas.`,
+      });
+    }
+  }
+
+  async function compartirCredenciales(cred: CredencialSesion) {
+    const texto = formatearTextoCredenciales(cred);
+    if (typeof navigator !== "undefined" && "share" in navigator) {
+      try {
+        await navigator.share({
+          title: `Credenciales - ${cred.nombre}`,
+          text: texto,
+        });
+        setMensaje({
+          tipo: "ok",
+          texto: `Credenciales de @${cred.username} compartidas.`,
+        });
+        return;
+      } catch {
+        /* Si cancela o no soporta share, copia al portapapeles */
+      }
+    }
+    await copiarCredenciales(cred);
+  }
+
   function handleSeleccionarFotoCrear(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0] ?? null;
     setFotoFile(file);
@@ -119,6 +204,10 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
     setMensaje(null);
 
     const usuarioLimpio = username.trim().toLowerCase();
+    const claveCreada = password;
+    const nombreCreado = nombre.trim();
+    const rolCreado = rol;
+
     startTransition(async () => {
       try {
         let avatarUrl: string | null = null;
@@ -129,10 +218,10 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
         }
 
         const res = await crearUsuarioPersonal({
-          nombre,
+          nombre: nombreCreado,
           username: usuarioLimpio,
-          password,
-          rol,
+          password: claveCreada,
+          rol: rolCreado,
           avatar_url: avatarUrl,
         });
 
@@ -141,9 +230,21 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
           return;
         }
 
+        const credNueva: CredencialSesion = {
+          nombre: nombreCreado,
+          username: usuarioLimpio,
+          password: claveCreada,
+          rol: rolCreado,
+        };
+        setClavesPorUsuario((prev) => ({
+          ...prev,
+          [usuarioLimpio]: credNueva,
+        }));
+        setUltimaCredencial(credNueva);
+
         setMensaje({
           tipo: "ok",
-          texto: `Credencial creada para @${usuarioLimpio} (${rol}).`,
+          texto: `Credencial creada para @${usuarioLimpio} (${rolCreado}).`,
         });
         setNombre("");
         setUsername("");
@@ -192,6 +293,9 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
     setMensaje(null);
 
     const usuarioLimpio = editUsername.trim().toLowerCase();
+    const claveNueva = editPassword.trim();
+    const idEditado = editando.id;
+
     startTransition(async () => {
       try {
         let finalAvatarUrl = editFotoUrl;
@@ -202,13 +306,13 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
         }
 
         const res = await editarUsuarioPersonal({
-          userId: editando.id,
+          userId: idEditado,
           nombre: editNombre,
           username: usuarioLimpio,
           rol: editRol,
           activo: editActivo,
           avatar_url: finalAvatarUrl,
-          nuevaPassword: editPassword.trim() || undefined,
+          nuevaPassword: claveNueva || undefined,
         });
 
         if (res?.error) {
@@ -216,10 +320,25 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
           return;
         }
 
+        if (claveNueva) {
+          const credActualizada: CredencialSesion = {
+            nombre: editNombre.trim(),
+            username: usuarioLimpio,
+            password: claveNueva,
+            rol: editRol,
+          };
+          setClavesPorUsuario((prev) => ({
+            ...prev,
+            [idEditado]: credActualizada,
+            [usuarioLimpio]: credActualizada,
+          }));
+          setUltimaCredencial(credActualizada);
+        }
+
         setMensaje({
           tipo: "ok",
           texto: `Datos de @${usuarioLimpio} actualizados${
-            editPassword.trim() ? " (incluyendo nueva contraseña)" : ""
+            claveNueva ? " (incluyendo nueva contraseña)" : ""
           }.`,
         });
         setEditando(null);
@@ -306,6 +425,37 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
           >
             ✕
           </button>
+        </div>
+      )}
+
+      {/* Tarjeta rápida al crear o actualizar contraseña */}
+      {ultimaCredencial && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400/35 bg-amber-400/10 px-4 py-3">
+          <div className="text-xs text-stone-100">
+            <p className="font-extrabold text-amber-300">
+              Credenciales recientes · {ultimaCredencial.nombre}
+            </p>
+            <p className="mt-0.5 font-mono text-stone-200">
+              Usuario: <strong>{ultimaCredencial.username}</strong> · Clave:{" "}
+              <strong>{ultimaCredencial.password}</strong>
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void copiarCredenciales(ultimaCredencial)}
+              className="rounded-xl border border-white/15 bg-stone-950 px-3 py-1.5 text-xs font-black text-white transition hover:border-amber-400/50 active:scale-95"
+            >
+              📋 Copiar
+            </button>
+            <button
+              type="button"
+              onClick={() => void compartirCredenciales(ultimaCredencial)}
+              className="rounded-xl bg-amber-400 px-3 py-1.5 text-xs font-black text-stone-950 transition hover:bg-amber-300 active:scale-95"
+            >
+              📤 Compartir
+            </button>
+          </div>
         </div>
       )}
 
@@ -648,98 +798,120 @@ export function UsuariosManager({ usuarios }: { usuarios: UsuarioPerfil[] }) {
             </div>
           ) : (
             <div className="divide-y divide-white/[0.05]">
-              {usuariosFiltrados.map((u) => (
-                <div
-                  key={u.id}
-                  className={`flex flex-col gap-3.5 px-4 py-4 transition sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5 ${
-                    u.activo
-                      ? "hover:bg-white/[0.02]"
-                      : "bg-black/25 opacity-70"
-                  }`}
-                >
-                  <div className="flex min-w-0 items-center gap-3.5">
-                    <div className="grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-2xl border border-white/10 bg-stone-950 text-xl">
-                      {u.avatar_url ? (
-                        <img
-                          src={u.avatar_url}
-                          alt={u.nombre}
-                          className="h-full w-full object-cover"
-                        />
+              {usuariosFiltrados.map((u) => {
+                const credUsuario = construirCredencialParaUsuario(u);
+
+                return (
+                  <div
+                    key={u.id}
+                    className={`flex flex-col gap-3.5 px-4 py-4 transition sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5 ${
+                      u.activo
+                        ? "hover:bg-white/[0.02]"
+                        : "bg-black/25 opacity-70"
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-3.5">
+                      <div className="grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-2xl border border-white/10 bg-stone-950 text-xl">
+                        {u.avatar_url ? (
+                          <img
+                            src={u.avatar_url}
+                            alt={u.nombre}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <span>
+                            {u.rol === "admin"
+                              ? "👑"
+                              : u.rol === "cajera"
+                                ? "💰"
+                                : "🍽️"}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <p className="max-w-full truncate font-bold text-white">
+                            {u.nombre}
+                          </p>
+                          <span
+                            className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-bold capitalize ${
+                              u.rol === "admin"
+                                ? "border border-amber-500/30 bg-amber-500/15 text-amber-300"
+                                : u.rol === "cajera"
+                                  ? "border border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+                                  : "border border-sky-500/30 bg-sky-500/15 text-sky-300"
+                            }`}
+                          >
+                            {u.rol}
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                              u.activo
+                                ? "border border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+                                : "border border-rose-500/30 bg-rose-500/15 text-rose-300"
+                            }`}
+                          >
+                            {u.activo ? "● Activo" : "○ Desactivado"}
+                          </span>
+                        </div>
+                        <p className="truncate font-mono text-xs text-stone-400">
+                          @{u.username}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Botones: a lo ancho en celular, compactos en PC */}
+                    <div className="grid shrink-0 grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:justify-end">
+                      <button
+                        type="button"
+                        onClick={() => void copiarCredenciales(credUsuario)}
+                        disabled={ocupado}
+                        className="rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-xs font-bold text-stone-100 transition hover:bg-white/10 active:scale-95 disabled:opacity-50 sm:py-1.5"
+                      >
+                        📋 Copiar
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void compartirCredenciales(credUsuario)}
+                        disabled={ocupado}
+                        className="rounded-xl border border-amber-400/35 bg-amber-400/10 px-3 py-2.5 text-xs font-bold text-amber-200 transition hover:bg-amber-400/20 active:scale-95 disabled:opacity-50 sm:py-1.5"
+                      >
+                        📤 Compartir
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => abrirEdicion(u)}
+                        disabled={ocupado}
+                        className="rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-xs font-bold text-amber-300 transition hover:bg-white/10 active:scale-95 disabled:opacity-50 sm:py-1.5"
+                      >
+                        ✏️ Editar / Clave
+                      </button>
+
+                      {u.rol !== "admin" ? (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleEstado(u)}
+                          disabled={ocupado}
+                          className={`rounded-xl border px-3 py-2.5 text-xs font-bold transition active:scale-95 disabled:opacity-50 sm:py-1.5 ${
+                            u.activo
+                              ? "border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
+                              : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                          }`}
+                        >
+                          {u.activo ? "🚫 Desactivar" : "✅ Reactivar"}
+                        </button>
                       ) : (
-                        <span>
-                          {u.rol === "admin"
-                            ? "👑"
-                            : u.rol === "cajera"
-                              ? "💰"
-                              : "🍽️"}
+                        <span className="grid place-items-center rounded-xl border border-dashed border-white/10 px-3 py-2.5 text-xs text-stone-500 sm:border-0 sm:py-1.5">
+                          👑 Jefe
                         </span>
                       )}
                     </div>
-
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <p className="max-w-full truncate font-bold text-white">
-                          {u.nombre}
-                        </p>
-                        <span
-                          className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-bold capitalize ${
-                            u.rol === "admin"
-                              ? "border border-amber-500/30 bg-amber-500/15 text-amber-300"
-                              : u.rol === "cajera"
-                                ? "border border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
-                                : "border border-sky-500/30 bg-sky-500/15 text-sky-300"
-                          }`}
-                        >
-                          {u.rol}
-                        </span>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
-                            u.activo
-                              ? "border border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
-                              : "border border-rose-500/30 bg-rose-500/15 text-rose-300"
-                          }`}
-                        >
-                          {u.activo ? "● Activo" : "○ Desactivado"}
-                        </span>
-                      </div>
-                      <p className="truncate font-mono text-xs text-stone-400">
-                        @{u.username}
-                      </p>
-                    </div>
                   </div>
-
-                  {/* Botones: a lo ancho en celular, compactos en PC */}
-                  <div className="grid shrink-0 grid-cols-2 gap-2 sm:flex sm:items-center sm:justify-end">
-                    <button
-                      type="button"
-                      onClick={() => abrirEdicion(u)}
-                      disabled={ocupado}
-                      className="rounded-xl border border-white/15 bg-white/5 px-3 py-2.5 text-xs font-bold text-amber-300 transition hover:bg-white/10 active:scale-95 disabled:opacity-50 sm:py-1.5"
-                    >
-                      ✏️ Editar / Clave
-                    </button>
-
-                    {u.rol !== "admin" ? (
-                      <button
-                        type="button"
-                        onClick={() => handleToggleEstado(u)}
-                        disabled={ocupado}
-                        className={`rounded-xl border px-3 py-2.5 text-xs font-bold transition active:scale-95 disabled:opacity-50 sm:py-1.5 ${
-                          u.activo
-                            ? "border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
-                            : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
-                        }`}
-                      >
-                        {u.activo ? "🚫 Desactivar" : "✅ Reactivar"}
-                      </button>
-                    ) : (
-                      <span className="grid place-items-center rounded-xl border border-dashed border-white/10 px-3 py-2.5 text-xs text-stone-500 sm:border-0 sm:py-1.5">
-                        👑 Jefe
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

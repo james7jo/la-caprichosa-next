@@ -1,11 +1,13 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useTransition } from "react";
 import { createClient } from "@/lib/supabase/client";
 import {
+  asumirRelevoMesa,
   liberarMesaSinConsumo,
   marcarMesaLimpia,
+  recuperarMesaOriginal,
   separarMesas,
   unirMesas,
 } from "@/actions/ventas-mesas.actions";
@@ -53,8 +55,22 @@ const SECCIONES = [
   "Garaje",
 ] as const;
 
+type BloqueoRelevoState = {
+  mesa: MesaPlanoItem;
+  nombreDueno: string;
+  mensaje: string;
+  esDuenoOriginal: boolean;
+  historialRelevo: string[];
+} | null;
+
 export default function CajaVentasPage() {
   const [userId, setUserId] = useState("");
+  const [rolUsuario, setRolUsuario] = useState<string>("");
+  const [bloqueoRelevo, setBloqueoRelevo] = useState<BloqueoRelevoState>(null);
+  const [motivoRelevoUrgente, setMotivoRelevoUrgente] = useState("");
+  const [errorRelevo, setErrorRelevo] = useState<string | null>(null);
+  const [isPendingRelevo, startTransitionRelevo] = useTransition();
+
   const [mesas, setMesas] = useState<MesaPlanoItem[]>([]);
   const [meseros, setMeseros] = useState<MeseroOpcion[]>([]);
   const [nombresMeseros, setNombresMeseros] = useState<Record<string, string>>(
@@ -81,7 +97,16 @@ export default function CajaVentasPage() {
     const {
       data: { session },
     } = await supabase.auth.getSession();
-    if (session?.user) setUserId(session.user.id);
+
+    if (session?.user) {
+      setUserId(session.user.id);
+      const { data: perfActual } = await supabase
+        .from("profiles")
+        .select("rol")
+        .eq("id", session.user.id)
+        .maybeSingle();
+      setRolUsuario(String(perfActual?.rol || ""));
+    }
 
     const [
       { data: mData },
@@ -111,13 +136,15 @@ export default function CajaVentasPage() {
       supabase
         .from("pedidos")
         .select(
-          "id, origen, estado, mesa_id, mesero_id, cliente_nombre, total, created_at",
+          "id, origen, estado, mesa_id, mesero_id, cliente_nombre, notas, total, created_at",
         )
         .in("estado", ["abierto", "en_cocina", "por_cobrar"])
         .order("created_at", { ascending: false }),
       supabase
         .from("detalle_pedidos")
-        .select("id, pedido_id, nombre_item, cantidad, subtotal, notas_item"),
+        .select(
+          "id, pedido_id, nombre_item, cantidad, subtotal, notas_item, created_at",
+        ),
     ]);
 
     const mapaMeseros: Record<string, string> = {};
@@ -142,6 +169,7 @@ export default function CajaVentasPage() {
         cantidad: Number(d.cantidad || 1),
         subtotal: Number(d.subtotal || 0),
         notas_item: d.notas_item,
+        created_at: d.created_at,
       });
       mapa.set(d.pedido_id, arr);
     });
@@ -228,8 +256,69 @@ export default function CajaVentasPage() {
     await cargar();
   }
 
+  function handleConfirmarRelevoEmergencia(e: React.FormEvent) {
+    e.preventDefault();
+    if (!bloqueoRelevo) return;
+    setErrorRelevo(null);
+
+    const motivoLimpio = motivoRelevoUrgente.trim();
+    if (!motivoLimpio) {
+      setErrorRelevo(
+        "Indica el motivo del relevo (ej. compañero se retiró / cliente apurado).",
+      );
+      return;
+    }
+
+    const mesaObjetivo = bloqueoRelevo.mesa;
+    startTransitionRelevo(async () => {
+      const res = await asumirRelevoMesa(mesaObjetivo.id, motivoLimpio);
+      if (res?.error) {
+        setErrorRelevo(res.error);
+        return;
+      }
+
+      setBloqueoRelevo(null);
+      setMotivoRelevoUrgente("");
+      await cargar();
+      setMesaSeleccionada({
+        ...mesaObjetivo,
+        estado: "ocupada",
+        mesero_actual_id: userId || mesaObjetivo.mesero_actual_id,
+      });
+      setEsLlevar(false);
+      setComandaAbierta(true);
+    });
+  }
+
+  function handleRecuperarMesa() {
+    if (!bloqueoRelevo) return;
+    setErrorRelevo(null);
+    const mesaObjetivo = bloqueoRelevo.mesa;
+
+    startTransitionRelevo(async () => {
+      const res = await recuperarMesaOriginal(mesaObjetivo.id);
+      if (res?.error) {
+        setErrorRelevo(res.error);
+        return;
+      }
+
+      setBloqueoRelevo(null);
+      setMotivoRelevoUrgente("");
+      await cargar();
+      setMesaSeleccionada({
+        ...mesaObjetivo,
+        estado: "ocupada",
+        mesero_actual_id: userId || mesaObjetivo.mesero_actual_id,
+      });
+      setEsLlevar(false);
+      setComandaAbierta(true);
+    });
+  }
+
   async function handleTocarMesa(mesa: MesaPlanoItem) {
     if (!mesa.habilitada || uniendoMesa) return;
+    setBloqueoRelevo(null);
+    setErrorRelevo(null);
 
     if (modoUnir) {
       if (mesa.estado === "sucia") return;
@@ -259,6 +348,52 @@ export default function CajaVentasPage() {
     if (mesa.estado === "sucia") {
       setMesaSeleccionada(mesa);
       return;
+    }
+
+    if (mesa.estado === "ocupada") {
+      const cabezaId = mesa.unida_con_id || mesa.id;
+      const pedidoMesa = pedidos.find((p) => p.mesa_id === cabezaId);
+      const duenoActualMesaId = mesa.mesero_actual_id || null;
+      const duenoPedidoId = pedidoMesa?.mesero_id || null;
+
+      // Solo entra directo si es quien tiene la mesa asignada en este momento
+      const esResponsableActual = Boolean(
+        userId &&
+        (String(duenoActualMesaId) === String(userId) ||
+          (!duenoActualMesaId && String(duenoPedidoId) === String(userId))),
+      );
+      const esAdmin = rolUsuario.toLowerCase() === "admin";
+
+      if (!esResponsableActual && !esAdmin) {
+        const responsableVisibleId = duenoActualMesaId || duenoPedidoId;
+        const nombreDueno = responsableVisibleId
+          ? nombresMeseros[responsableVisibleId] || "otro compañero"
+          : "otro compañero";
+
+        const esDuenoOriginal = Boolean(
+          userId && duenoPedidoId && String(duenoPedidoId) === String(userId),
+        );
+
+        const historialRelevo = String(pedidoMesa?.notas || "")
+          .split("|")
+          .map((parte) => parte.trim())
+          .filter(
+            (parte) =>
+              parte.toLowerCase().includes("[relevo") ||
+              parte.toLowerCase().includes("[recupero"),
+          );
+
+        setBloqueoRelevo({
+          mesa,
+          nombreDueno,
+          esDuenoOriginal,
+          mensaje: esDuenoOriginal
+            ? `Esta mesa es tuya originalmente, pero ahora está en relevo con ${nombreDueno}. Pulsa "↩️ Recuperar mi mesa" para volver a tomarla.`
+            : `Esta mesa está a cargo de ${nombreDueno}. Escribe el motivo y confirma el relevo para tomarla.`,
+          historialRelevo,
+        });
+        return;
+      }
     }
 
     setMesaSeleccionada(mesa);
@@ -291,6 +426,22 @@ export default function CajaVentasPage() {
     onClickMesa: handleTocarMesa,
   };
 
+  const pedidoMesaSeleccionada = mesaSeleccionada
+    ? pedidos.find(
+        (p) =>
+          p.mesa_id === (mesaSeleccionada.unida_con_id || mesaSeleccionada.id),
+      )
+    : null;
+
+  const historialSeleccionada = String(pedidoMesaSeleccionada?.notas || "")
+    .split("|")
+    .map((parte) => parte.trim())
+    .filter(
+      (parte) =>
+        parte.toLowerCase().includes("[relevo") ||
+        parte.toLowerCase().includes("[recupero"),
+    );
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -299,7 +450,7 @@ export default function CajaVentasPage() {
             Ventas en turno
           </h2>
           <p className="mt-1 text-xs text-stone-400 sm:text-sm">
-            Atención de mesas y comandas cuando cubres apoyo en piso.
+            Atención de mesas y comandas para cajeros en piso.
           </p>
         </div>
 
@@ -350,6 +501,93 @@ export default function CajaVentasPage() {
           </button>
         </div>
       </div>
+
+      {/* PANEL DE CONTROL DE RELEVO / RECUPERACIÓN EXPLÍCITA */}
+      {bloqueoRelevo && (
+        <form
+          onSubmit={handleConfirmarRelevoEmergencia}
+          className="space-y-3 rounded-2xl border border-rose-400/45 bg-rose-950/40 p-4 text-xs text-rose-100"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1">
+              <p className="font-bold">{bloqueoRelevo.mensaje}</p>
+              {bloqueoRelevo.historialRelevo.length > 0 && (
+                <div className="space-y-0.5 text-[11px] text-amber-200">
+                  {bloqueoRelevo.historialRelevo.map((linea, idx) => (
+                    <p key={idx}>• {linea}</p>
+                  ))}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setBloqueoRelevo(null);
+                setErrorRelevo(null);
+              }}
+              className="rounded-lg px-2 py-1 text-rose-200 hover:bg-white/10"
+            >
+              ✕
+            </button>
+          </div>
+
+          {bloqueoRelevo.esDuenoOriginal ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isPendingRelevo}
+                onClick={handleRecuperarMesa}
+                className="rounded-xl bg-emerald-400 px-4 py-2 text-xs font-black text-stone-950 hover:brightness-110 disabled:opacity-50"
+              >
+                {isPendingRelevo ? "Recuperando..." : "↩️ Recuperar mi mesa"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setBloqueoRelevo(null)}
+                className="rounded-xl border border-white/15 bg-stone-900 px-3.5 py-2 text-xs font-bold text-white"
+              >
+                Cancelar
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                type="text"
+                value={motivoRelevoUrgente}
+                onChange={(e) => setMotivoRelevoUrgente(e.target.value)}
+                placeholder="Motivo del relevo (ej. compañero se ausentó / cliente apurado)"
+                className="flex-1 rounded-xl border border-white/15 bg-stone-950 px-3 py-2 text-xs text-white"
+              />
+              <button
+                type="submit"
+                disabled={isPendingRelevo}
+                className="rounded-xl bg-amber-400 px-4 py-2 text-xs font-black text-stone-950 hover:brightness-110 disabled:opacity-50"
+              >
+                {isPendingRelevo
+                  ? "Registrando..."
+                  : "🚨 Asumir relevo y abrir comanda"}
+              </button>
+            </div>
+          )}
+
+          {errorRelevo && (
+            <p className="font-bold text-rose-300">{errorRelevo}</p>
+          )}
+        </form>
+      )}
+
+      {historialSeleccionada.length > 0 && mesaSeleccionada && (
+        <div className="rounded-2xl border border-amber-400/30 bg-amber-400/10 px-4 py-2.5 text-xs text-amber-100">
+          <p className="font-extrabold uppercase tracking-wide text-amber-300">
+            Registro de relevo en esta mesa
+          </p>
+          {historialSeleccionada.map((h, i) => (
+            <p key={i} className="mt-0.5 text-[11px]">
+              • {h}
+            </p>
+          ))}
+        </div>
+      )}
 
       {modoUnir && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400/40 bg-amber-500/10 px-4 py-3 text-xs font-bold text-amber-200">

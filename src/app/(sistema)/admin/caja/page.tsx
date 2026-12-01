@@ -1,13 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState, useTransition } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import {
   cobrarCuentaEnCaja,
   registrarEgresoCaja,
-  validarCobroEnCaja,
 } from "@/actions/caja.actions";
 
 type MesaCaja = {
@@ -41,20 +39,10 @@ type PedidoCaja = {
   items: ItemPedidoCaja[];
 };
 
-type CobroHoyItem = {
-  id: string;
-  pedido_id: string | null;
-  mesero_id: string | null;
-  metodo: string;
-  monto: number;
-  propina: number;
-  validado_en_caja: boolean;
-  created_at: string;
-};
-
-type PerfilMesero = {
+type PerfilOperador = {
   id: string;
   nombre: string;
+  username?: string | null;
 };
 
 type MetodoCobroCaja = "efectivo" | "qr" | "mixto";
@@ -62,15 +50,12 @@ type MetodoCobroCaja = "efectivo" | "qr" | "mixto";
 const tarjetaClase =
   "rounded-3xl border border-white/[0.07] bg-gradient-to-b from-stone-900 to-stone-900/60 p-5 sm:p-6 shadow-lg shadow-black/20";
 
-export default function AdminCajaPage() {
+export default function CajaPage() {
   const router = useRouter();
-  const [seccionAdmin, setSeccionAdmin] = useState<"croquis" | "rendiciones">(
-    "croquis",
-  );
   const [mesas, setMesas] = useState<MesaCaja[]>([]);
   const [pedidos, setPedidos] = useState<PedidoCaja[]>([]);
-  const [cobrosHoy, setCobrosHoy] = useState<CobroHoyItem[]>([]);
-  const [meseros, setMeseros] = useState<PerfilMesero[]>([]);
+  const [perfiles, setPerfiles] = useState<PerfilOperador[]>([]);
+  const [usuarioActualId, setUsuarioActualId] = useState<string | null>(null);
   const [cargando, setCargando] = useState(true);
 
   const [zonaActiva, setZonaActiva] = useState<string>("Todas");
@@ -81,6 +66,12 @@ export default function AdminCajaPage() {
   const [mixtoEfectivoInput, setMixtoEfectivoInput] = useState("");
   const [mixtoQrInput, setMixtoQrInput] = useState("");
   const [notaCobroInput, setNotaCobroInput] = useState("");
+
+  // Credencial del cobrador + relevo de emergencia
+  const [cobradorIdInput, setCobradorIdInput] = useState<string>("");
+  const [passwordCobradorInput, setPasswordCobradorInput] = useState("");
+  const [asumeRelevo, setAsumeRelevo] = useState(false);
+  const [motivoRelevoInput, setMotivoRelevoInput] = useState("");
 
   const [motivoEgreso, setMotivoEgreso] = useState("");
   const [montoEgreso, setMontoEgreso] = useState("");
@@ -95,23 +86,23 @@ export default function AdminCajaPage() {
     if (!mensaje) return;
     const timer = setTimeout(() => {
       setMensaje(null);
-    }, 2500);
+    }, 3000);
     return () => clearTimeout(timer);
   }, [mensaje]);
 
   const cargarDatosCaja = useCallback(async () => {
     const supabase = createClient();
-    const hoyBo = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "America/La_Paz",
-    }).format(new Date());
 
     const [
+      {
+        data: { user },
+      },
       { data: mesasData },
       { data: pedidosData },
       { data: detallesData },
-      { data: cobrosData },
       { data: perfilesData },
     ] = await Promise.all([
+      supabase.auth.getUser(),
       supabase
         .from("mesas")
         .select(
@@ -126,14 +117,7 @@ export default function AdminCajaPage() {
       supabase
         .from("detalle_pedidos")
         .select("id, pedido_id, nombre_item, cantidad, subtotal, notas_item"),
-      supabase
-        .from("cobros")
-        .select(
-          "id, pedido_id, mesero_id, metodo, monto, propina, validado_en_caja, created_at",
-        )
-        .gte("created_at", `${hoyBo}T00:00:00.000-04:00`)
-        .order("created_at", { ascending: false }),
-      supabase.from("profiles").select("id, nombre"),
+      supabase.from("profiles").select("id, nombre, username"),
     ]);
 
     const itemsPorPedido = new Map<string, ItemPedidoCaja[]>();
@@ -161,17 +145,10 @@ export default function AdminCajaPage() {
       items: itemsPorPedido.get(p.id) ?? [],
     }));
 
+    setUsuarioActualId(user?.id ?? null);
     setMesas((mesasData ?? []) as MesaCaja[]);
     setPedidos(pedidosFormateados);
-    setCobrosHoy(
-      (cobrosData ?? []).map((c) => ({
-        ...c,
-        monto: Number(c.monto || 0),
-        propina: Number(c.propina || 0),
-        validado_en_caja: Boolean(c.validado_en_caja),
-      })),
-    );
-    setMeseros((perfilesData ?? []) as PerfilMesero[]);
+    setPerfiles((perfilesData ?? []) as PerfilOperador[]);
     setCargando(false);
   }, []);
 
@@ -180,51 +157,30 @@ export default function AdminCajaPage() {
 
     const supabase = createClient();
     const canal = supabase
-      .channel(`admin-caja-croquis-rt-${Date.now()}`)
+      .channel(`caja-croquis-rt-${Date.now()}`)
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "mesas" },
-        () => {
-          void cargarDatosCaja();
-        },
+        () => void cargarDatosCaja(),
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "pedidos" },
-        () => {
-          void cargarDatosCaja();
-        },
+        () => void cargarDatosCaja(),
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "detalle_pedidos" },
-        () => {
-          void cargarDatosCaja();
-        },
+        () => void cargarDatosCaja(),
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "cobros" },
-        () => {
-          void cargarDatosCaja();
-        },
+        () => void cargarDatosCaja(),
       )
-      .subscribe((status, err) => {
-        console.log("[CAJA RT]", status, err ?? "");
-        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
-          void cargarDatosCaja();
-        }
-      });
-
-    const alVolverVisible = () => {
-      if (document.visibilityState === "visible") {
-        void cargarDatosCaja();
-      }
-    };
-    document.addEventListener("visibilitychange", alVolverVisible);
+      .subscribe();
 
     return () => {
-      document.removeEventListener("visibilitychange", alVolverVisible);
       void supabase.removeChannel(canal);
     };
   }, [cargarDatosCaja]);
@@ -287,9 +243,18 @@ export default function AdminCajaPage() {
     (totalConPropinaModal - sumaMixtaNum).toFixed(2),
   );
 
-  function obtenerNombreMesero(meseroId?: string | null) {
-    if (!meseroId) return "Sin asignar";
-    return meseros.find((m) => m.id === meseroId)?.nombre || "Mesero";
+  const meseroOriginalIdModal =
+    pedidoModal?.mesero_id || mesaCabezaModal?.mesero_actual_id || null;
+  const cobradorEfectivoId = cobradorIdInput || usuarioActualId || "";
+  const esRelevoModal = Boolean(
+    meseroOriginalIdModal &&
+    cobradorEfectivoId &&
+    String(meseroOriginalIdModal) !== String(cobradorEfectivoId),
+  );
+
+  function obtenerNombrePerfil(perfilId?: string | null) {
+    if (!perfilId) return "Sin asignar";
+    return perfiles.find((m) => m.id === perfilId)?.nombre || "Personal";
   }
 
   function abrirModalMesa(mesa: MesaCaja) {
@@ -302,6 +267,10 @@ export default function AdminCajaPage() {
     setMixtoEfectivoInput("");
     setMixtoQrInput("");
     setNotaCobroInput("");
+    setCobradorIdInput(usuarioActualId ?? "");
+    setPasswordCobradorInput("");
+    setAsumeRelevo(false);
+    setMotivoRelevoInput("");
     setMesaModalId(mesa.id);
   }
 
@@ -353,6 +322,22 @@ export default function AdminCajaPage() {
     if (!pedidoModal || !mesaCabezaModal) return;
     setMensaje(null);
 
+    if (!passwordCobradorInput.trim()) {
+      setMensaje({
+        tipo: "error",
+        texto: "Ingresa tu contraseña para confirmar el cobro.",
+      });
+      return;
+    }
+
+    if (esRelevoModal && !asumeRelevo) {
+      setMensaje({
+        tipo: "error",
+        texto: `Esta mesa pertenece a ${obtenerNombrePerfil(meseroOriginalIdModal)}. Marca la casilla asumiendo la responsabilidad del relevo.`,
+      });
+      return;
+    }
+
     if (
       metodoPago === "efectivo" &&
       montoPagadoInput.trim() !== "" &&
@@ -384,12 +369,11 @@ export default function AdminCajaPage() {
     const propinaActual = propinaModalNum;
     const efActual = mixtoEfectivoNum;
     const qrActual = mixtoQrNum;
-    const idsMesasAfectadas = [
-      cabezaIdActual,
-      ...mesas
-        .filter((m) => m.unida_con_id === cabezaIdActual)
-        .map((m) => m.id),
-    ];
+    const passActual = passwordCobradorInput;
+    const perfilCobrador = perfiles.find((p) => p.id === cobradorEfectivoId);
+    const usernameCobradorActual = perfilCobrador?.username ?? null;
+    const asumeRelevoActual = asumeRelevo;
+    const motivoRelevoActual = motivoRelevoInput.trim() || null;
 
     const notaFinal =
       metodoActual === "mixto"
@@ -401,147 +385,121 @@ export default function AdminCajaPage() {
             .join(" · ")
         : notaCobroInput.trim() || null;
 
-    dispararReciboPdfEnSegundoPlano({
-      pedidoId: pedidoIdActual,
-      mesa: nombreCobrado,
-      mesero: obtenerNombreMesero(meseroIdActual),
-      metodo: metodoActual,
-      subtotal: subtotalCuentaModal,
-      propina: propinaActual,
-      total: totalConPropinaModal,
-      montoPagado:
-        metodoActual === "efectivo" && montoPagadoInput.trim() !== ""
-          ? montoPagadoNum
-          : metodoActual === "mixto"
-            ? sumaMixtaNum
-            : null,
-      cambio:
-        metodoActual === "efectivo" &&
-        montoPagadoInput.trim() !== "" &&
-        diferenciaCambioModal >= 0
-          ? diferenciaCambioModal
-          : null,
-      nota: notaFinal,
-      items: pedidoModal.items.map((it) => ({
-        nombre: it.nombre_item,
-        cantidad: it.cantidad,
-        subtotal: Number(it.subtotal || 0),
-        notas: it.notas_item,
-      })),
-    });
-
-    setMesas((prev) =>
-      prev.map((m) =>
-        m.id === cabezaIdActual || m.unida_con_id === cabezaIdActual
-          ? { ...m, estado: "sucia", unida_con_id: null }
-          : m,
-      ),
-    );
-    setPedidos((prev) => prev.filter((p) => p.id !== pedidoIdActual));
-    setMesaModalId(null);
-    setPropinaInput("");
-    setMontoPagadoInput("");
-    setMixtoEfectivoInput("");
-    setMixtoQrInput("");
-    setNotaCobroInput("");
-    setMensaje({
-      tipo: "ok",
-      texto:
-        metodoActual === "mixto"
-          ? `Pago mixto confirmado (Ef. Bs ${efActual.toFixed(2)} + QR Bs ${qrActual.toFixed(2)}) en ${nombreCobrado}.`
-          : `Pago confirmado (${metodoActual.toUpperCase()}) en ${nombreCobrado}.`,
-    });
-
     startTransition(async () => {
       if (metodoActual === "mixto") {
+        // Verifica credencial y registra cobros divididos en BD
+        const checkAuth = await cobrarCuentaEnCaja({
+          pedidoId: pedidoIdActual,
+          metodo: "efectivo",
+          propina: 0,
+          password: passActual,
+          usernameCobrador: usernameCobradorActual,
+          asumeResponsabilidadRelevo: asumeRelevoActual,
+          motivoRelevo: motivoRelevoActual,
+        });
+
+        if (checkAuth?.error) {
+          setMensaje({ tipo: "error", texto: checkAuth.error });
+          return;
+        }
+
         const supabase = createClient();
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
+        const cobradorRealId = cobradorEfectivoId || usuarioActualId;
 
-        const filasCobro: {
-          pedido_id: string;
-          mesero_id: string | null;
-          registrado_por: string | null;
-          metodo: "efectivo" | "qr";
-          monto: number;
-          propina: number;
-          validado_en_caja: boolean;
-        }[] = [];
-
-        if (efActual > 0) {
-          filasCobro.push({
-            pedido_id: pedidoIdActual,
-            mesero_id: meseroIdActual,
-            registrado_por: user?.id ?? null,
-            metodo: "efectivo",
-            monto: efActual,
-            propina: propinaActual,
-            validado_en_caja: true,
-          });
-        }
-
-        if (qrActual > 0) {
-          filasCobro.push({
-            pedido_id: pedidoIdActual,
-            mesero_id: meseroIdActual,
-            registrado_por: user?.id ?? null,
-            metodo: "qr",
-            monto: qrActual,
-            propina: efActual > 0 ? 0 : propinaActual,
-            validado_en_caja: true,
-          });
-        }
-
-        const { error: cobError } = await supabase
-          .from("cobros")
-          .insert(filasCobro);
-
-        if (cobError) {
-          setMensaje({ tipo: "error", texto: cobError.message });
-          await cargarDatosCaja();
-          return;
-        }
-
-        const { error: pedError } = await supabase
-          .from("pedidos")
-          .update({ estado: "pagado" })
-          .eq("id", pedidoIdActual);
-
-        if (pedError) {
-          setMensaje({ tipo: "error", texto: pedError.message });
-          await cargarDatosCaja();
-          return;
-        }
-
-        if (idsMesasAfectadas.length > 0) {
+        // Reemplaza la fila única del checkAuth por las filas mixtas exactas si aplica
+        if (efActual > 0 && qrActual > 0) {
           await supabase
-            .from("mesas")
-            .update({
-              estado: "sucia",
-              unida_con_id: null,
-              mesero_actual_id: null,
-            })
-            .in("id", idsMesasAfectadas);
+            .from("cobros")
+            .delete()
+            .eq("pedido_id", pedidoIdActual);
+          const { error: mixErr } = await supabase.from("cobros").insert([
+            {
+              pedido_id: pedidoIdActual,
+              mesero_id: meseroIdActual,
+              registrado_por: cobradorRealId,
+              metodo: "efectivo",
+              monto: efActual,
+              propina: propinaActual,
+              validado_en_caja: true,
+              validado_por: cobradorRealId,
+              validado_en: new Date().toISOString(),
+            },
+            {
+              pedido_id: pedidoIdActual,
+              mesero_id: meseroIdActual,
+              registrado_por: cobradorRealId,
+              metodo: "qr",
+              monto: qrActual,
+              propina: 0,
+              validado_en_caja: true,
+              validado_por: cobradorRealId,
+              validado_en: new Date().toISOString(),
+            },
+          ]);
+          if (mixErr) {
+            setMensaje({ tipo: "error", texto: mixErr.message });
+            return;
+          }
         }
+      } else {
+        const res = await cobrarCuentaEnCaja({
+          pedidoId: pedidoIdActual,
+          metodo: metodoActual,
+          propina: propinaActual,
+          password: passActual,
+          usernameCobrador: usernameCobradorActual,
+          asumeResponsabilidadRelevo: asumeRelevoActual,
+          motivoRelevo: motivoRelevoActual,
+        });
 
-        await cargarDatosCaja();
-        router.refresh();
-        return;
+        if (res?.error) {
+          setMensaje({ tipo: "error", texto: res.error });
+          return;
+        }
       }
 
-      const res = await cobrarCuentaEnCaja({
+      dispararReciboPdfEnSegundoPlano({
         pedidoId: pedidoIdActual,
+        mesa: nombreCobrado,
+        mesero: obtenerNombrePerfil(meseroIdActual),
         metodo: metodoActual,
+        subtotal: subtotalCuentaModal,
         propina: propinaActual,
+        total: totalConPropinaModal,
+        montoPagado:
+          metodoActual === "efectivo" && montoPagadoInput.trim() !== ""
+            ? montoPagadoNum
+            : metodoActual === "mixto"
+              ? sumaMixtaNum
+              : null,
+        cambio:
+          metodoActual === "efectivo" &&
+          montoPagadoInput.trim() !== "" &&
+          diferenciaCambioModal >= 0
+            ? diferenciaCambioModal
+            : null,
+        nota: notaFinal,
+        items: pedidoModal.items.map((it) => ({
+          nombre: it.nombre_item,
+          cantidad: it.cantidad,
+          subtotal: Number(it.subtotal || 0),
+          notas: it.notas_item,
+        })),
       });
 
-      if (res?.error) {
-        setMensaje({ tipo: "error", texto: res.error });
-        await cargarDatosCaja();
-        return;
-      }
-
+      setMesaModalId(null);
+      setPropinaInput("");
+      setMontoPagadoInput("");
+      setMixtoEfectivoInput("");
+      setMixtoQrInput("");
+      setNotaCobroInput("");
+      setPasswordCobradorInput("");
+      setAsumeRelevo(false);
+      setMotivoRelevoInput("");
+      setMensaje({
+        tipo: "ok",
+        texto: `Pago confirmado (${metodoActual.toUpperCase()}) en ${nombreCobrado}.`,
+      });
       await cargarDatosCaja();
       router.refresh();
     });
@@ -572,65 +530,8 @@ export default function AdminCajaPage() {
     });
   }
 
-  function handleValidarCobro(cobroId: string) {
-    startTransition(async () => {
-      const res = await validarCobroEnCaja(cobroId);
-      if (res?.error) {
-        setMensaje({ tipo: "error", texto: res.error });
-        return;
-      }
-      setMensaje({ tipo: "ok", texto: "Rendición validada en caja." });
-      await cargarDatosCaja();
-    });
-  }
-
-  const pendientesValidar = cobrosHoy.filter((c) => !c.validado_en_caja);
-
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
-            Caja · Administrador
-          </span>
-          <h1 className="text-xl font-black text-white sm:text-2xl">
-            Croquis y Cobros de Caja
-          </h1>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setSeccionAdmin("croquis")}
-            className={`rounded-xl px-3.5 py-2 text-xs font-extrabold transition ${
-              seccionAdmin === "croquis"
-                ? "bg-amber-400 text-stone-950"
-                : "border border-white/10 bg-stone-900 text-stone-300 hover:bg-white/5"
-            }`}
-          >
-            Croquis de mesas
-          </button>
-          <button
-            type="button"
-            onClick={() => setSeccionAdmin("rendiciones")}
-            className={`rounded-xl px-3.5 py-2 text-xs font-extrabold transition ${
-              seccionAdmin === "rendiciones"
-                ? "bg-amber-400 text-stone-950"
-                : "border border-white/10 bg-stone-900 text-stone-300 hover:bg-white/5"
-            }`}
-          >
-            Rendiciones ({pendientesValidar.length})
-          </button>
-          <Link
-            href="/admin/reportes"
-            className="rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 px-3.5 py-2 text-xs font-extrabold text-stone-950 transition hover:brightness-110"
-          >
-            Ver Ganancias →
-          </Link>
-        </div>
-      </header>
-
-      {/* Resumen rápido de estados */}
       <div className="grid grid-cols-3 gap-3">
         <div className={`${tarjetaClase} border-amber-400/30`}>
           <p className="text-xs font-extrabold text-amber-300">Ocupadas</p>
@@ -666,57 +567,8 @@ export default function AdminCajaPage() {
 
       {cargando ? (
         <div className="h-72 animate-pulse rounded-3xl bg-stone-900/70" />
-      ) : seccionAdmin === "rendiciones" ? (
-        <section className={`${tarjetaClase} space-y-3`}>
-          <h2 className="text-lg font-extrabold text-white">
-            Cobros y rendiciones de hoy
-          </h2>
-          {cobrosHoy.length === 0 ? (
-            <p className="rounded-2xl border border-dashed border-white/10 py-8 text-center text-sm text-stone-400">
-              Aún no hay cobros registrados hoy.
-            </p>
-          ) : (
-            <div className="space-y-2.5">
-              {cobrosHoy.map((c) => (
-                <div
-                  key={c.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-stone-950 px-4 py-3"
-                >
-                  <div>
-                    <p className="text-sm font-bold text-white">
-                      {obtenerNombreMesero(c.mesero_id)} ·{" "}
-                      <span className="uppercase text-amber-300">
-                        {c.metodo}
-                      </span>
-                    </p>
-                    <p className="text-xs text-stone-400">
-                      Monto: Bs {c.monto.toFixed(2)} · Propina: Bs{" "}
-                      {c.propina.toFixed(2)}
-                    </p>
-                  </div>
-
-                  {c.validado_en_caja ? (
-                    <span className="rounded-full bg-emerald-400/15 px-3 py-1 text-xs font-bold text-emerald-300">
-                      ✓ Validado
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={isPending}
-                      onClick={() => handleValidarCobro(c.id)}
-                      className="rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-extrabold text-stone-950 hover:bg-amber-300 disabled:opacity-50"
-                    >
-                      Validar en caja
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
       ) : (
         <div className="grid gap-6 xl:grid-cols-12">
-          {/* Croquis por sección */}
           <section className={`${tarjetaClase} space-y-4 xl:col-span-8`}>
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
@@ -753,7 +605,7 @@ export default function AdminCajaPage() {
                 );
                 const cabezaId = mesa.unida_con_id || mesa.id;
                 const pedidoMesa = pedidos.find((p) => p.mesa_id === cabezaId);
-                const meseroNombre = obtenerNombreMesero(
+                const meseroNombre = obtenerNombrePerfil(
                   pedidoMesa?.mesero_id || mesa.mesero_actual_id,
                 );
 
@@ -827,7 +679,6 @@ export default function AdminCajaPage() {
             </div>
           </section>
 
-          {/* Registro de egresos */}
           <section className="space-y-4 xl:col-span-4">
             <form
               onSubmit={handleRegistrarEgreso}
@@ -868,7 +719,6 @@ export default function AdminCajaPage() {
         </div>
       )}
 
-      {/* Modal de detalle, recibo y cobro */}
       {mesaSeleccionada && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
           <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-3xl border border-white/10 bg-stone-900 p-6 shadow-2xl">
@@ -891,10 +741,7 @@ export default function AdminCajaPage() {
                   </span>{" "}
                   · Mesero:{" "}
                   <span className="font-bold text-amber-300">
-                    {obtenerNombreMesero(
-                      pedidoModal?.mesero_id ||
-                        mesaSeleccionada.mesero_actual_id,
-                    )}
+                    {obtenerNombrePerfil(meseroOriginalIdModal)}
                   </span>
                 </p>
               </div>
@@ -973,7 +820,7 @@ export default function AdminCajaPage() {
                   </div>
                 </div>
 
-                {/* Método de pago: Efectivo, QR o Mixto */}
+                {/* Método de pago */}
                 <div className="space-y-1.5">
                   <label className="block text-xs font-bold text-stone-300">
                     Método de pago
@@ -1047,12 +894,7 @@ export default function AdminCajaPage() {
 
                     <div className="space-y-1">
                       <label className="block text-xs font-bold text-stone-300">
-                        Propina para{" "}
-                        {obtenerNombreMesero(
-                          pedidoModal.mesero_id ||
-                            mesaSeleccionada.mesero_actual_id,
-                        )}{" "}
-                        (Bs)
+                        Propina (Bs)
                       </label>
                       <input
                         type="number"
@@ -1090,12 +932,7 @@ export default function AdminCajaPage() {
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div className="space-y-1.5">
                       <label className="block text-xs font-bold text-stone-300">
-                        Propina para{" "}
-                        {obtenerNombreMesero(
-                          pedidoModal.mesero_id ||
-                            mesaSeleccionada.mesero_actual_id,
-                        )}{" "}
-                        (Bs)
+                        Propina (Bs)
                       </label>
                       <input
                         type="number"
@@ -1147,6 +984,82 @@ export default function AdminCajaPage() {
                     </div>
                   )}
 
+                {/* Credencial de quien cobra + relevo entre meseros */}
+                <div className="space-y-2.5 rounded-2xl border border-amber-400/30 bg-stone-950/90 p-3.5">
+                  <p className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
+                    Credencial de quien cobra
+                  </p>
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-bold text-stone-300">
+                        Usuario que cobra
+                      </label>
+                      <select
+                        value={cobradorEfectivoId}
+                        onChange={(e) => {
+                          setCobradorIdInput(e.target.value);
+                          setAsumeRelevo(false);
+                        }}
+                        className="w-full rounded-xl border border-white/10 bg-stone-900 px-3 py-2 text-xs font-bold text-white"
+                      >
+                        {perfiles.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.nombre}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-bold text-stone-300">
+                        Contraseña de quien cobra *
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        value={passwordCobradorInput}
+                        onChange={(e) =>
+                          setPasswordCobradorInput(e.target.value)
+                        }
+                        placeholder="Ingresa contraseña"
+                        className="w-full rounded-xl border border-white/10 bg-stone-900 px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                  </div>
+
+                  {esRelevoModal && (
+                    <div className="space-y-2 rounded-xl border border-rose-500/35 bg-rose-500/10 p-3">
+                      <p className="text-xs font-extrabold text-rose-200">
+                        ⚠️ Relevo / cobertura de emergencia: esta mesa fue
+                        atendida por{" "}
+                        {obtenerNombrePerfil(meseroOriginalIdModal)} y la
+                        cobrará {obtenerNombrePerfil(cobradorEfectivoId)}.
+                      </p>
+                      <label className="flex cursor-pointer items-start gap-2 text-xs font-bold text-white">
+                        <input
+                          type="checkbox"
+                          checked={asumeRelevo}
+                          onChange={(e) => setAsumeRelevo(e.target.checked)}
+                          className="mt-0.5 h-4 w-4 rounded border-white/20"
+                        />
+                        <span>
+                          Confirmo que asumo la responsabilidad de este cobro
+                          por relevo/emergencia de{" "}
+                          {obtenerNombrePerfil(meseroOriginalIdModal)}.
+                        </span>
+                      </label>
+                      <input
+                        type="text"
+                        value={motivoRelevoInput}
+                        onChange={(e) => setMotivoRelevoInput(e.target.value)}
+                        placeholder="Motivo del relevo (ej. salió apurado, atendiendo otra mesa)"
+                        className="w-full rounded-xl border border-white/10 bg-stone-950 px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                  )}
+                </div>
+
                 <div className="space-y-1.5">
                   <label className="block text-xs font-bold text-stone-300">
                     Nota de caja (opcional)
@@ -1167,7 +1080,7 @@ export default function AdminCajaPage() {
                     className="w-full rounded-2xl bg-gradient-to-r from-amber-400 to-orange-500 py-3.5 text-sm font-black text-stone-950 shadow-lg shadow-orange-600/25 transition hover:brightness-110 disabled:opacity-50"
                   >
                     {isPending
-                      ? "Confirmando..."
+                      ? "Verificando y confirmando..."
                       : "🧾 Confirmar pago e imprimir recibo"}
                   </button>
                 </div>

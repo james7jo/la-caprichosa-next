@@ -29,6 +29,8 @@ function refrescarOperacion() {
   revalidatePath("/meseros/mesas");
   revalidatePath("/meseros/mi-rendicion");
   revalidatePath("/caja");
+  revalidatePath("/caja/ventas");
+  revalidatePath("/caja/llevar");
   revalidatePath("/admin");
 }
 
@@ -70,29 +72,67 @@ async function obtenerUsuarioActual() {
   };
 }
 
-async function verificarOperacionAbiertaSiMesero(
+function usuarioAsumioRelevoEnNotas(
+  notas: string | null | undefined,
+  nombreUsuario: string,
+): boolean {
+  const texto = String(notas || "").toLowerCase();
+  const nombreNorm = nombreUsuario.trim().toLowerCase();
+  if (!texto || !nombreNorm) return false;
+  return (
+    texto.includes("[relevo") &&
+    (texto.includes(`asumió: ${nombreNorm}`) ||
+      texto.includes(`asumio: ${nombreNorm}`) ||
+      texto.includes(nombreNorm))
+  );
+}
+
+async function verificarPermisoPedidoAjeno(
   supabase: Awaited<ReturnType<typeof createClient>>,
+  pedidoId: string,
   userId: string,
+  nombreUsuario: string,
   rol: string,
 ) {
-  if (rol !== "mesero") return { ok: true as const };
-
-  const { data: opAbierta } = await supabase
-    .from("operaciones_mesero")
-    .select("id")
-    .eq("mesero_id", userId)
-    .eq("estado", "abierta")
-    .maybeSingle();
-
-  if (!opAbierta) {
-    return {
-      ok: false as const,
-      error:
-        "Debes INICIAR OPERACIÓN desde tu inicio de mesero antes de tomar pedidos.",
-    };
+  if (["admin", "cajera", "cajero"].includes(String(rol).toLowerCase())) {
+    return { ok: true as const };
   }
 
-  return { ok: true as const };
+  const { data: pedido } = await supabase
+    .from("pedidos")
+    .select("id, mesero_id, mesa_id, notas")
+    .eq("id", pedidoId)
+    .maybeSingle();
+
+  if (!pedido) return { ok: true as const };
+
+  if (!pedido.mesero_id || String(pedido.mesero_id) === String(userId)) {
+    return { ok: true as const };
+  }
+
+  if (pedido.mesa_id) {
+    const { data: mesa } = await supabase
+      .from("mesas")
+      .select("mesero_actual_id")
+      .eq("id", pedido.mesa_id)
+      .maybeSingle();
+    if (
+      mesa?.mesero_actual_id &&
+      String(mesa.mesero_actual_id) === String(userId)
+    ) {
+      return { ok: true as const };
+    }
+  }
+
+  if (usuarioAsumioRelevoEnNotas(pedido.notas, nombreUsuario)) {
+    return { ok: true as const };
+  }
+
+  return {
+    ok: false as const,
+    error:
+      "Este pedido pertenece a otro operador. Confirma el relevo para operarlo.",
+  };
 }
 
 async function recalcularTotalPedido(
@@ -117,6 +157,167 @@ async function recalcularTotalPedido(
     .eq("id", pedidoId);
 
   return nuevoTotal;
+}
+
+export async function asumirRelevoMesa(
+  mesaId: string,
+  motivo?: string | null,
+) {
+  const auth = await obtenerUsuarioActual();
+  if ("error" in auth) return { error: auth.error };
+
+  const motivoLimpio = String(motivo || "").trim();
+  if (!motivoLimpio) {
+    return {
+      error:
+        "Escribe el motivo del relevo (ej. compañero se ausentó, cliente apurado).",
+    };
+  }
+
+  const { data: mesa, error: mesaErr } = await auth.supabase
+    .from("mesas")
+    .select("id, mesero_actual_id, unida_con_id")
+    .eq("id", mesaId)
+    .single();
+
+  if (mesaErr || !mesa) {
+    return { error: "Mesa no encontrada." };
+  }
+
+  const cabezaId = mesa.unida_con_id || mesa.id;
+
+  const { data: pedido } = await auth.supabase
+    .from("pedidos")
+    .select("id, mesero_id, notas")
+    .eq("mesa_id", cabezaId)
+    .in("estado", ["abierto", "en_cocina", "por_cobrar"])
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  const duenoAnteriorId = mesa.mesero_actual_id || pedido?.mesero_id || null;
+  let nombreAnterior = "Operador anterior";
+
+  if (duenoAnteriorId) {
+    const { data: profAnt } = await auth.supabase
+      .from("profiles")
+      .select("nombre")
+      .eq("id", duenoAnteriorId)
+      .maybeSingle();
+    if (profAnt?.nombre) nombreAnterior = profAnt.nombre;
+  }
+
+  const ahoraIso = new Date().toISOString();
+
+  if (pedido) {
+    const notasActuales = pedido.notas ? String(pedido.notas).trim() : "";
+    const registroRelevo = `[RELEVO DE MESA] Atendía: ${nombreAnterior} · Relevo asumido por: ${auth.nombre} · Motivo: ${motivoLimpio}`;
+    const notasFinales = [notasActuales, registroRelevo]
+      .filter(Boolean)
+      .join(" | ");
+
+    const { error: updPed } = await auth.supabase
+      .from("pedidos")
+      .update({
+        notas: notasFinales,
+        updated_at: ahoraIso,
+      })
+      .eq("id", pedido.id);
+
+    if (updPed) return { error: updPed.message };
+  }
+
+  await auth.supabase
+    .from("mesas")
+    .update({
+      estado: "ocupada",
+      mesero_actual_id: auth.userId,
+      updated_at: ahoraIso,
+    })
+    .eq("unida_con_id", cabezaId);
+
+  const { error: updMesa } = await auth.supabase
+    .from("mesas")
+    .update({
+      estado: "ocupada",
+      mesero_actual_id: auth.userId,
+      updated_at: ahoraIso,
+    })
+    .eq("id", cabezaId);
+
+  if (updMesa) return { error: updMesa.message };
+
+  refrescarOperacion();
+  return { success: true };
+}
+
+export async function recuperarMesaOriginal(mesaId: string) {
+  const auth = await obtenerUsuarioActual();
+  if ("error" in auth) return { error: auth.error };
+
+  const { data: mesa, error: mesaErr } = await auth.supabase
+    .from("mesas")
+    .select("id, mesero_actual_id, unida_con_id, estado")
+    .eq("id", mesaId)
+    .single();
+
+  if (mesaErr || !mesa) {
+    return { error: "Mesa no encontrada." };
+  }
+
+  const cabezaId = mesa.unida_con_id || mesa.id;
+
+  const { data: pedido } = await auth.supabase
+    .from("pedidos")
+    .select("id, mesero_id, notas")
+    .eq("mesa_id", cabezaId)
+    .in("estado", ["abierto", "en_cocina", "por_cobrar"])
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  const ahoraIso = new Date().toISOString();
+
+  if (pedido) {
+    const notasActuales = pedido.notas ? String(pedido.notas).trim() : "";
+    const registroRecupero = `[RECUPERO DE MESA] Recuperada por: ${auth.nombre}`;
+    const notasFinales = [notasActuales, registroRecupero]
+      .filter(Boolean)
+      .join(" | ");
+
+    const { error: updPed } = await auth.supabase
+      .from("pedidos")
+      .update({
+        notas: notasFinales,
+        updated_at: ahoraIso,
+      })
+      .eq("id", pedido.id);
+
+    if (updPed) return { error: updPed.message };
+  }
+
+  await auth.supabase
+    .from("mesas")
+    .update({
+      estado: "ocupada",
+      mesero_actual_id: auth.userId,
+      updated_at: ahoraIso,
+    })
+    .eq("unida_con_id", cabezaId);
+
+  const { error: updMesa } = await auth.supabase
+    .from("mesas")
+    .update({
+      estado: "ocupada",
+      mesero_actual_id: auth.userId,
+      updated_at: ahoraIso,
+    })
+    .eq("id", cabezaId);
+
+  if (updMesa) return { error: updMesa.message };
+
+  refrescarOperacion();
+  return { success: true };
 }
 
 export async function crearMesa(input: {
@@ -349,13 +550,6 @@ export async function marcarMesaOcupadaPorComanda(mesaId: string) {
   const auth = await obtenerUsuarioActual();
   if ("error" in auth) return { error: auth.error };
 
-  const opCheck = await verificarOperacionAbiertaSiMesero(
-    auth.supabase,
-    auth.userId,
-    auth.rol,
-  );
-  if (!opCheck.ok) return { error: opCheck.error };
-
   const ahoraIso = new Date().toISOString();
 
   await auth.supabase
@@ -387,13 +581,6 @@ export async function unirMesas(
 ) {
   const auth = await obtenerUsuarioActual();
   if ("error" in auth) return { error: auth.error };
-
-  const opCheck = await verificarOperacionAbiertaSiMesero(
-    auth.supabase,
-    auth.userId,
-    auth.rol,
-  );
-  if (!opCheck.ok) return { error: opCheck.error };
 
   if (mesaPrincipalId === mesaSecundariaId) {
     return { error: "Elige otra mesa distinta para unir." };
@@ -499,13 +686,6 @@ export async function agregarItemAPedido(input: AgregarItemPedidoInput) {
   const auth = await obtenerUsuarioActual();
   if ("error" in auth) return { error: auth.error };
 
-  const opCheck = await verificarOperacionAbiertaSiMesero(
-    auth.supabase,
-    auth.userId,
-    auth.rol,
-  );
-  if (!opCheck.ok) return { error: opCheck.error };
-
   const cantidad = Math.max(1, Math.floor(Number(input.cantidad) || 1));
 
   const { data: itemMenu, error: itemErr } = await auth.supabase
@@ -543,11 +723,22 @@ export async function agregarItemAPedido(input: AgregarItemPedidoInput) {
     }
   }
 
+  if (pedidoId) {
+    const perm = await verificarPermisoPedidoAjeno(
+      auth.supabase,
+      pedidoId,
+      auth.userId,
+      auth.nombre,
+      auth.rol,
+    );
+    if (!perm.ok) return { error: perm.error };
+  }
+
   if (!pedidoId) {
     const { data: nuevoPedido, error: pedErr } = await auth.supabase
       .from("pedidos")
       .insert({
-        origen: input.mesaId ? "salon" : "mostrador",
+        origen: input.mesaId ? "salon" : "llevar",
         estado: "abierto",
         mesa_id: input.mesaId ?? null,
         mesero_id: auth.userId,
@@ -571,6 +762,13 @@ export async function agregarItemAPedido(input: AgregarItemPedidoInput) {
   const precioUnitario = Number(itemMenu.precio_base) + extrasTotal;
   const subtotal = precioUnitario * cantidad;
 
+  const notaConAutor = [
+    `[Pedido por: ${auth.nombre}]`,
+    input.notasItem?.trim() || null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
   const { error: detErr } = await auth.supabase.from("detalle_pedidos").insert({
     pedido_id: pedidoId,
     menu_item_id: itemMenu.id,
@@ -579,7 +777,7 @@ export async function agregarItemAPedido(input: AgregarItemPedidoInput) {
     cantidad,
     precio_unitario: precioUnitario,
     subtotal,
-    notas_item: input.notasItem?.trim() || null,
+    notas_item: notaConAutor,
     personalizacion_json: input.personalizaciones ?? [],
   });
 
@@ -626,9 +824,9 @@ export async function actualizarMeseroPedido(
   const auth = await obtenerUsuarioActual();
   if ("error" in auth) return { error: auth.error };
 
-  if (auth.rol !== "admin" && auth.rol !== "cajera") {
+  if (!["admin", "cajera", "cajero"].includes(String(auth.rol).toLowerCase())) {
     return {
-      error: "Solo administración o caja pueden reasignar el mesero a cargo.",
+      error: "Solo administración o caja pueden reasignar el responsable.",
     };
   }
 
@@ -640,7 +838,7 @@ export async function actualizarMeseroPedido(
 
   if (pedErr || !pedido) return { error: "Pedido no encontrado." };
   if (pedido.estado === "pagado" || pedido.estado === "cancelado") {
-    return { error: "No puedes cambiar el mesero de un pedido cerrado." };
+    return { error: "No puedes cambiar el responsable de un pedido cerrado." };
   }
 
   const { error: updPed } = await auth.supabase
@@ -678,6 +876,15 @@ export async function eliminarItemPedido(detalleId: string) {
     .single();
 
   if (detErr || !det) return { error: "Ítem del pedido no encontrado." };
+
+  const perm = await verificarPermisoPedidoAjeno(
+    auth.supabase,
+    det.pedido_id,
+    auth.userId,
+    auth.nombre,
+    auth.rol,
+  );
+  if (!perm.ok) return { error: perm.error };
 
   const { data: pedido } = await auth.supabase
     .from("pedidos")
@@ -737,6 +944,15 @@ export async function cambiarItemPedido(input: {
     .single();
 
   if (detErr || !detActual) return { error: "Ítem actual no encontrado." };
+
+  const perm = await verificarPermisoPedidoAjeno(
+    auth.supabase,
+    detActual.pedido_id,
+    auth.userId,
+    auth.nombre,
+    auth.rol,
+  );
+  if (!perm.ok) return { error: perm.error };
 
   const { data: pedido } = await auth.supabase
     .from("pedidos")
@@ -860,7 +1076,9 @@ export async function cobrarPedido(
 
   const monto = Number(pedido.total || 0);
   const propinaLimpia = Math.max(0, Number(propina) || 0);
-  const validaCaja = auth.rol === "admin" || auth.rol === "cajera";
+  const validaCaja = ["admin", "cajera", "cajero"].includes(
+    String(auth.rol).toLowerCase(),
+  );
 
   const { error: cobroErr } = await auth.supabase.from("cobros").insert({
     pedido_id: pedido.id,
