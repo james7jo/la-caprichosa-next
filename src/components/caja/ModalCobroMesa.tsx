@@ -183,9 +183,10 @@ export function ModalCobroMesa({
       return;
     }
 
-    const perfilCob = perfiles.find((p) => p.id === cobradorSeleccionadoId);
+    const idCobradorFinal = cobradorIdInput || usuarioActualId || "";
+    const perfilCob = perfiles.find((p) => p.id === idCobradorFinal);
     const nombreCobradorReal =
-      perfilCob?.nombre || nombrePerfil(cobradorSeleccionadoId);
+      perfilCob?.nombre || nombrePerfil(idCobradorFinal);
     const nombreMeseroAtendio = nombrePerfil(meseroOriginalId);
 
     const notaCombinada = [
@@ -208,7 +209,7 @@ export function ModalCobroMesa({
         metodo: metodoEnvio,
         propina: propinaNum,
         password: requierePassword ? passwordCobradorInput : "",
-        cobradorId: cobradorSeleccionadoId || undefined,
+        cobradorId: idCobradorFinal || undefined,
         usernameCobrador: perfilCob?.username ?? null,
         asumeResponsabilidadRelevo: esRelevo ? asumeRelevo : false,
         motivoRelevo: esRelevo ? motivoRelevoInput.trim() || null : null,
@@ -227,23 +228,23 @@ export function ModalCobroMesa({
           {
             pedido_id: pedido.id,
             mesero_id: meseroOriginalId,
-            registrado_por: cobradorSeleccionadoId || usuarioActualId || null,
+            registrado_por: idCobradorFinal || null,
             metodo: "efectivo",
             monto: mixtoEfectivoNum,
             propina: propinaNum,
             validado_en_caja: true,
-            validado_por: cobradorSeleccionadoId || usuarioActualId || null,
+            validado_por: idCobradorFinal || null,
             validado_en: new Date().toISOString(),
           },
           {
             pedido_id: pedido.id,
             mesero_id: meseroOriginalId,
-            registrado_por: cobradorSeleccionadoId || usuarioActualId || null,
+            registrado_por: idCobradorFinal || null,
             metodo: "qr",
             monto: mixtoQrNum,
             propina: 0,
             validado_en_caja: true,
-            validado_por: cobradorSeleccionadoId || usuarioActualId || null,
+            validado_por: idCobradorFinal || null,
             validado_en: new Date().toISOString(),
           },
         ]);
@@ -256,13 +257,24 @@ export function ModalCobroMesa({
           .eq("id", pedido.id);
       }
 
+      const cobradorConfirmado =
+        (res && "cobradorNombre" in res && res.cobradorNombre) ||
+        nombreCobradorReal;
+      const meseroConfirmado =
+        (res && "meseroOriginalNombre" in res && res.meseroOriginalNombre) ||
+        nombreMeseroAtendio;
+      const huboRelevoConfirmado = Boolean(
+        (res && "esRelevo" in res && res.esRelevo) || esRelevo,
+      );
+
+      // Si hubo relevo, notifica a la estación para registro/reimpresión controlada sin disparar auto-impresión
       void imprimirReciboEnEstacion({
         pedidoId: pedido.id,
         mesaId: mesaCabeza.id,
         destino: nomMesa(mesaCabeza),
         entregaA: `Cobrado en: ${nomMesa(mesaCabeza)}`,
-        mesero: nombreMeseroAtendio,
-        cobradoPor: nombreCobradorReal,
+        mesero: meseroConfirmado,
+        cobradoPor: cobradorConfirmado,
         metodo: metodoPago,
         subtotal,
         propina: propinaNum,
@@ -287,13 +299,15 @@ export function ModalCobroMesa({
           subtotal: Number(it.subtotal || 0),
           notas: it.notas_item,
         })),
-        soloRemoto: !esEstacionImpresionLocalActiva(),
+        soloRemoto: huboRelevoConfirmado || !esEstacionImpresionLocalActiva(),
       }).catch(() => null);
 
       onCobroExitoso();
       onNotificar({
         tipo: "ok",
-        texto: `Cobro registrado en ${nomMesa(mesaCabeza)} por ${nombreCobradorReal}. Mesa pasada a sucia.`,
+        texto: huboRelevoConfirmado
+          ? `Cobro por relevo registrado en ${nomMesa(mesaCabeza)} por ${cobradorConfirmado}. Enviado a estación para imprimir.`
+          : `Cobro registrado en ${nomMesa(mesaCabeza)} por ${cobradorConfirmado}. Mesa pasada a sucia.`,
       });
       await onCobroExitoso();
       router.refresh();
@@ -557,7 +571,9 @@ export function ModalCobroMesa({
         >
           {isPending
             ? "Confirmando cobro..."
-            : "Confirmar cobro e imprimir recibo"}
+            : esRelevo
+              ? "Confirmar cobro por relevo"
+              : "Confirmar cobro e imprimir recibo"}
         </button>
       </form>
     </div>

@@ -257,12 +257,12 @@ export async function emitirEventoCocinaACaja(
       resuelto = true;
       clearTimeout(timerSeguridad);
       setTimeout(() => {
-        supabase.removeChannel(canal);
+        void supabase.removeChannel(canal);
         resolve({ ok });
       }, 250);
     };
 
-    const timerSeguridad = setTimeout(() => finalizar(false), 4000);
+    const timerSeguridad = setTimeout(() => finalizar(false), 5000);
 
     canal.subscribe((status) => {
       if (status === "SUBSCRIBED") {

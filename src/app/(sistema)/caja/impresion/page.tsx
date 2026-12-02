@@ -22,6 +22,7 @@ type ComandaDia = {
   esLlevar: boolean;
   destino: string;
   mesero: string;
+  cobradoPor?: string | null;
   horaEnvio: string;
   createdAtMs: number;
   tipo: "NUEVA_COMANDA" | "CAMBIO_COMANDA" | "RECIBO_COBRO";
@@ -127,7 +128,7 @@ export default function EstacionImpresionPage() {
         supabase
           .from("pedidos")
           .select(
-            "id, mesa_id, mesero_id, cliente_nombre, origen, estado, total, created_at",
+            "id, mesa_id, mesero_id, cliente_nombre, origen, estado, total, notas, created_at",
           )
           .gte("created_at", inicioIso)
           .lte("created_at", finIso)
@@ -138,7 +139,7 @@ export default function EstacionImpresionPage() {
         supabase
           .from("cobros")
           .select(
-            "id, pedido_id, mesero_id, metodo, monto, propina, created_at",
+            "id, pedido_id, mesero_id, registrado_por, validado_por, metodo, monto, propina, created_at",
           )
           .gte("created_at", inicioIso)
           .lte("created_at", finIso)
@@ -167,7 +168,7 @@ export default function EstacionImpresionPage() {
           const { data: extraPeds } = await supabase
             .from("pedidos")
             .select(
-              "id, mesa_id, mesero_id, cliente_nombre, origen, estado, total, created_at",
+              "id, mesa_id, mesero_id, cliente_nombre, origen, estado, total, notas, created_at",
             )
             .in("id", faltantes);
           pedidosCompletos = [...pedidos, ...(extraPeds ?? [])];
@@ -351,6 +352,12 @@ export default function EstacionImpresionPage() {
           ? mapaMeseros.get(meseroId) || "Personal"
           : "Personal";
 
+        const cobradorId =
+          primero?.registrado_por || primero?.validado_por || meseroId || "";
+        const cobradoPor = cobradorId
+          ? mapaMeseros.get(cobradorId) || mesero
+          : mesero;
+
         construidas.push({
           id: `bd-rec-${pid}`,
           pedidoId: pid,
@@ -358,6 +365,7 @@ export default function EstacionImpresionPage() {
           esLlevar,
           destino,
           mesero,
+          cobradoPor,
           horaEnvio: formatearHoraBolivia(new Date(creadoMs)),
           createdAtMs: creadoMs,
           tipo: "RECIBO_COBRO",
@@ -367,6 +375,7 @@ export default function EstacionImpresionPage() {
             subtotal: subtotalRec,
             propina: propinaTotal,
             total: montoTotalCobrado,
+            nota: p?.notas ?? null,
             items: itemsRec,
           },
         });
@@ -421,6 +430,7 @@ export default function EstacionImpresionPage() {
           destino: destinoEtiqueta,
           entregaA: destinoEtiqueta,
           mesero: comanda.mesero,
+          cobradoPor: comanda.cobradoPor || comanda.mesero,
           metodo: comanda.recibo.metodo,
           subtotal: comanda.recibo.subtotal,
           propina: comanda.recibo.propina,
@@ -475,6 +485,7 @@ export default function EstacionImpresionPage() {
         );
 
         let nuevaEntrada: ComandaDia | null = null;
+        let esReciboConRelevo = false;
 
         if (evento.tipo === "NUEVA_COMANDA") {
           nuevaEntrada = {
@@ -507,13 +518,20 @@ export default function EstacionImpresionPage() {
             itemNuevo: evento.itemNuevo ?? null,
           };
         } else if (evento.tipo === "RECIBO_COBRO") {
+          const meseroNom = evento.mesero || "Personal";
+          const cobradorNom = evento.cobradoPor || meseroNom;
+          esReciboConRelevo =
+            Boolean(evento.cobradoPor) &&
+            cobradorNom.trim().toLowerCase() !== meseroNom.trim().toLowerCase();
+
           nuevaEntrada = {
             id: `rt-rec-${ahoraMs}-${Math.random().toString(36).slice(2, 7)}`,
             pedidoId: evento.pedidoId ?? null,
             mesaId: evento.mesaId ?? null,
             esLlevar,
             destino: evento.destino || "Recibo",
-            mesero: evento.mesero || "Personal",
+            mesero: meseroNom,
+            cobradoPor: cobradorNom,
             horaEnvio: formatearHoraBolivia(new Date(ahoraMs)),
             createdAtMs: ahoraMs,
             tipo: "RECIBO_COBRO",
@@ -539,11 +557,14 @@ export default function EstacionImpresionPage() {
           ),
         );
 
-        if (activa) {
+        // Solo omitimos auto-impresión cuando es un cobro con relevo; los demás imprimen automático
+        if (activa && !esReciboConRelevo) {
           await ejecutarImpresionComanda(nuevaEntrada);
         }
 
-        await cargarComandasHoyDesdeBD();
+        if (evento.tipo !== "RECIBO_COBRO") {
+          await cargarComandasHoyDesdeBD();
+        }
       })
       .on(
         "postgres_changes",
@@ -588,7 +609,7 @@ export default function EstacionImpresionPage() {
             </h1>
             <p className="text-xs text-stone-400">
               {activa
-                ? "Activa en este equipo: imprime automáticamente al llegar comandas, recibos o anulaciones de hoy."
+                ? "Activa en este equipo: imprime automáticamente al llegar comandas, recibos normales o anulaciones de hoy (los cobros con relevo quedan listos para reimprimir)."
                 : "Apagada: muestra todas las comandas y recibos de hoy en tiempo real y puedes imprimir cualquiera con su botón."}
             </p>
           </div>
@@ -671,7 +692,9 @@ export default function EstacionImpresionPage() {
                       </span>
 
                       <span className="rounded-xl border border-amber-300/50 bg-amber-400/20 px-3 py-1 text-sm font-black uppercase tracking-wide text-amber-200">
-                        👤 {cmd.mesero}
+                        {esRecibo
+                          ? `💵 COBRO: ${cmd.cobradoPor || cmd.mesero}`
+                          : `👤 ${cmd.mesero}`}
                       </span>
 
                       {cmd.esLlevar && (
@@ -685,6 +708,7 @@ export default function EstacionImpresionPage() {
                       </span>
                       <span className="text-xs font-bold tabular-nums text-stone-400">
                         · {cmd.horaEnvio}
+                        {esRecibo ? ` · Atendió: ${cmd.mesero}` : ""}
                       </span>
                     </div>
 

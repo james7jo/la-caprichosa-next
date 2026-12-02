@@ -114,7 +114,8 @@ async function verificarCredencialCobrador(input: {
   const esMismaSesion = Boolean(
     sesionUser && String(sesionUser.id) === String(perfilObjetivo.id),
   );
-  const debeValidarPassword = Boolean(input.requiereClave) || !esMismaSesion || Boolean(password.trim());
+  const debeValidarPassword =
+    Boolean(input.requiereClave) || !esMismaSesion || Boolean(password.trim());
 
   if (debeValidarPassword) {
     if (!password.trim()) {
@@ -227,7 +228,9 @@ export async function cobrarCuentaEnCaja(input: {
     return { error: "Este pedido ya fue cobrado." };
   }
 
-  const cobradorSolicitado = String(input.cobradorId || sesionUser?.id || "").trim();
+  const cobradorSolicitado = String(
+    input.cobradorId || sesionUser?.id || "",
+  ).trim();
   const esRelevo = Boolean(
     pedido.mesero_id &&
       cobradorSolicitado &&
@@ -341,7 +344,13 @@ export async function cobrarCuentaEnCaja(input: {
   }
 
   revalidarCajaYOperacion();
-  return { success: true, cobradorNombre: auth.cobradorNombre, esRelevo };
+  return {
+    success: true,
+    cobradorId: auth.cobradorId,
+    cobradorNombre: auth.cobradorNombre,
+    meseroOriginalNombre: nombreMeseroOriginal,
+    esRelevo,
+  };
 }
 
 export async function validarCobroEnCaja(cobroId: string) {
