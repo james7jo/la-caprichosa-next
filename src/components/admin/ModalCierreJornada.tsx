@@ -1,15 +1,19 @@
 "use client";
 
 /**
- * Misma lógica y mismas consultas que tu versión (cierres_caja, egresos,
- * filas "pendiente-bd-", insert/update, etc.). Cambia el diseño, el texto
- * y estos detalles:
- *  - Foto / iniciales y @usuario de cada persona (por si hay nombres iguales)
- *  - Motivo del faltante OPCIONAL: si queda vacío se guarda el texto por defecto
- *  - Resumen general siempre visible, con cada negocio por separado
+ * MISMA lógica y MISMAS consultas que tu versión (cierres_caja, egresos,
+ * filas "pendiente-bd-", insert/update, etc.). Solo cambió el diseño:
+ *  - El modal se dibuja en un portal (document.body): ya no lo afecta ningún
+ *    contenedor de la página (transform, overflow, z-index...) y siempre se ve entero.
+ *  - Mientras está abierto se bloquea el scroll de la página; la rueda del mouse
+ *    solo mueve el interior del modal (overscroll-contain).
+ *  - En PC: personas en cuadrícula (2 columnas) + resumen general fijo a la derecha.
+ *  - En celular/tablet: una sola columna, todo apilado.
+ *  - Cabecera y pie siempre visibles; solo el centro hace scroll.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { createClient } from "@/lib/supabase/client";
 import { bs, formatHora } from "@/lib/reportes/utilidades";
 
@@ -215,14 +219,14 @@ function Avatar({
         src={url}
         alt={`Foto de ${nombre}`}
         onError={() => setFallo(true)}
-        className="h-16 w-16 shrink-0 rounded-full border-2 border-white/15 object-cover"
+        className="h-12 w-12 shrink-0 rounded-full border-2 border-white/15 object-cover sm:h-14 sm:w-14"
       />
     );
   }
   return (
     <span
       aria-hidden="true"
-      className={`grid h-16 w-16 shrink-0 place-items-center rounded-full border-2 border-white/10 text-xl font-black ${
+      className={`grid h-12 w-12 shrink-0 place-items-center rounded-full border-2 border-white/10 text-base font-black sm:h-14 sm:w-14 sm:text-lg ${
         PALETAS[hashTexto(semilla) % PALETAS.length]
       }`}
     >
@@ -258,7 +262,7 @@ function Check() {
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
-      className="h-5 w-5"
+      className="h-5 w-5 shrink-0"
     >
       <path d="m4 10.5 4 4 8-9" />
     </svg>
@@ -275,9 +279,9 @@ function Pieza({
   tono?: string;
 }) {
   return (
-    <span className="rounded-xl border border-white/10 bg-stone-950 px-3 py-1.5">
-      <span className="block text-xs text-stone-400">{etiqueta}</span>
-      <span className={`block text-base font-bold tabular-nums ${tono}`}>
+    <span className="rounded-xl border border-white/10 bg-stone-950/90 px-2.5 py-1">
+      <span className="block text-[11px] text-stone-400">{etiqueta}</span>
+      <span className={`block text-sm font-bold tabular-nums ${tono}`}>
         {valor}
       </span>
     </span>
@@ -293,34 +297,34 @@ function EtiquetaEstado({
 }) {
   if (entregado) {
     return (
-      <span className="flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-400 px-3 py-1.5 text-sm font-black text-stone-950">
+      <span className="flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-400 px-2.5 py-1 text-xs font-black text-stone-950">
         <Check /> Entregado
       </span>
     );
   }
   if (dif === null) {
     return (
-      <span className="shrink-0 rounded-xl bg-amber-400/15 px-3 py-1.5 text-sm font-bold text-amber-300">
+      <span className="shrink-0 rounded-xl bg-amber-400/15 px-2.5 py-1 text-xs font-bold text-amber-300">
         Pendiente
       </span>
     );
   }
   if (Math.abs(dif) < 0.005) {
     return (
-      <span className="shrink-0 rounded-xl bg-emerald-400/15 px-3 py-1.5 text-sm font-bold text-emerald-300">
+      <span className="shrink-0 rounded-xl bg-emerald-400/15 px-2.5 py-1 text-xs font-bold text-emerald-300">
         Cuadra
       </span>
     );
   }
   if (dif < 0) {
     return (
-      <span className="shrink-0 rounded-xl bg-rose-400/15 px-3 py-1.5 text-sm font-bold text-rose-300">
+      <span className="shrink-0 rounded-xl bg-rose-400/15 px-2.5 py-1 text-xs font-bold text-rose-300">
         Faltante
       </span>
     );
   }
   return (
-    <span className="shrink-0 rounded-xl bg-sky-400/15 px-3 py-1.5 text-sm font-bold text-sky-300">
+    <span className="shrink-0 rounded-xl bg-sky-400/15 px-2.5 py-1 text-xs font-bold text-sky-300">
       Excedente
     </span>
   );
@@ -361,6 +365,12 @@ export function ModalCierreJornada({
   const [errorLocal, setErrorLocal] = useState<string | null>(null);
   const [avisoIndividual, setAvisoIndividual] = useState<string | null>(null);
 
+  // Para dibujar el modal en document.body (portal) sin problemas de SSR
+  const [montado, setMontado] = useState(false);
+  useEffect(() => {
+    setMontado(true);
+  }, []);
+
   const sincronizadoEnSesionModalRef = useRef(false);
 
   useEffect(() => {
@@ -379,6 +389,21 @@ export function ModalCierreJornada({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [abierto, procesandoGeneral, onCerrarModal]);
+
+  // Bloquea el scroll de la página mientras el modal está abierto
+  useEffect(() => {
+    if (!abierto) return;
+    const overflowPrevio = document.body.style.overflow;
+    const paddingPrevio = document.body.style.paddingRight;
+    const anchoBarra =
+      window.innerWidth - document.documentElement.clientWidth;
+    document.body.style.overflow = "hidden";
+    if (anchoBarra > 0) document.body.style.paddingRight = `${anchoBarra}px`;
+    return () => {
+      document.body.style.overflow = overflowPrevio;
+      document.body.style.paddingRight = paddingPrevio;
+    };
+  }, [abierto]);
 
   const cargarDesglosePorPersona = useCallback(
     async (forzarSincronizacionInputs = false) => {
@@ -422,7 +447,6 @@ export function ModalCierreJornada({
             .from("pedidos")
             .select("id, origen, mesa_id, mesero_id, cliente_nombre"),
           supabase.from("mesas").select("id, numero, nombre"),
-          // "*" para poder leer la foto sin depender del nombre exacto de la columna
           supabase.from("profiles").select("*"),
           supabase
             .from("cierres_caja")
@@ -437,7 +461,6 @@ export function ModalCierreJornada({
           (perfilesRows ?? []).map((p) => [String(p.id), p]),
         );
 
-        // Usuario y foto de cada persona (para distinguir nombres iguales)
         const info: Record<string, InfoPerfil> = {};
         (perfilesRows ?? []).forEach((p) => {
           const foto = String(
@@ -466,7 +489,6 @@ export function ModalCierreJornada({
           ]),
         );
 
-        // Priorizar filas reales de cierres_caja en BD para esta jornada/turno
         const filasRealesBd: CajaPersonaItem[] = (cajasBdRows ?? [])
           .filter(
             (r) =>
@@ -670,7 +692,7 @@ export function ModalCierreJornada({
     void cargarDesglosePorPersona(false);
   }, [cargarDesglosePorPersona]);
 
-  if (!abierto) return null;
+  if (!abierto || !montado) return null;
 
   async function handleMarcarEntregadoPersona(cajaP: CajaPersonaItem) {
     const raw = (recibidoInput[cajaP.id] ?? "").trim();
@@ -699,7 +721,6 @@ export function ModalCierreJornada({
       ).toFixed(2),
     );
     const difPersona = Number((contadoNum - esperadoPersona).toFixed(2));
-    // Si no escriben motivo: faltante → texto por defecto; sobrante → "Excedente"
     const obsTexto = observacionFinal(obsInput[cajaP.id] ?? "", difPersona);
 
     try {
@@ -709,7 +730,6 @@ export function ModalCierreJornada({
       } = await supabase.auth.getUser();
 
       if (cajaP.id.startsWith("pendiente-bd-")) {
-        // Insertar registro real en cierres_caja para el usuario (ej. admin con ventas/egresos)
         const { data: insertada, error: insError } = await supabase
           .from("cierres_caja")
           .insert({
@@ -875,25 +895,26 @@ export function ModalCierreJornada({
 
   const progreso = totalPersonas > 0 ? (entregadas / totalPersonas) * 100 : 0;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 backdrop-blur-sm sm:items-center sm:p-4"
+      className="fixed inset-0 z-[100] flex items-end justify-center bg-black/80 backdrop-blur-sm sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="titulo-cierre-jornada"
     >
-      <div className="flex max-h-[96dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-3xl border border-white/10 bg-stone-900 shadow-2xl sm:max-h-[92vh] sm:rounded-3xl">
-        {/* Cabecera */}
-        <header className="space-y-3 border-b border-white/[0.08] px-5 pb-4 pt-5">
+      {/* Alto fijo: cabecera y pie siempre visibles, solo el centro hace scroll */}
+      <div className="flex h-[96dvh] w-full max-w-[1500px] flex-col overflow-hidden rounded-t-3xl border border-white/10 bg-stone-900 shadow-2xl sm:h-[92dvh] sm:rounded-3xl">
+        {/* ============ Cabecera ============ */}
+        <header className="shrink-0 border-b border-white/[0.08] px-4 pb-3 pt-4 sm:px-6">
           <div className="flex items-start justify-between gap-3">
-            <div>
+            <div className="min-w-0">
               <h2
                 id="titulo-cierre-jornada"
-                className="text-xl font-black text-white"
+                className="text-xl font-black text-white sm:text-2xl"
               >
                 Cierre de caja
               </h2>
-              <p className="mt-1 text-sm leading-relaxed text-stone-300">
+              <p className="mt-0.5 text-sm text-stone-300">
                 Por cada persona: cuenta el dinero que te entrega, escríbelo y
                 toca <strong className="text-emerald-300">Entregado</strong>.
               </p>
@@ -902,476 +923,502 @@ export function ModalCierreJornada({
               type="button"
               onClick={onCerrarModal}
               disabled={procesandoGeneral}
-              className="shrink-0 rounded-xl border border-white/15 px-4 py-2 text-sm font-bold text-stone-200 hover:bg-white/5 disabled:opacity-50"
+              className="shrink-0 rounded-xl border border-white/15 bg-stone-950/70 px-4 py-2 text-sm font-bold text-stone-200 transition hover:bg-white/10 disabled:opacity-50"
             >
               Cerrar
             </button>
           </div>
 
-          <div>
-            <p className="text-sm font-semibold text-stone-200">
+          <div className="mt-3 flex items-center gap-3">
+            <p className="shrink-0 text-sm font-semibold text-stone-200">
               {entregadas} de {totalPersonas}{" "}
               {totalPersonas === 1 ? "persona entregó" : "personas entregaron"}
             </p>
-            <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-white/10">
+            <div className="h-2 flex-1 overflow-hidden rounded-full bg-white/10">
               <div
-                className="h-full rounded-full bg-emerald-400 transition-all"
+                className="h-full rounded-full bg-emerald-400 transition-all duration-300"
                 style={{ width: `${progreso}%` }}
               />
             </div>
+            <span className="shrink-0 text-xs font-bold tabular-nums text-stone-400">
+              {Math.round(progreso)}%
+            </span>
           </div>
         </header>
 
-        {/* Contenido */}
-        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-5">
-          {avisoIndividual && (
-            <div className="flex items-start gap-2 rounded-2xl border border-emerald-400/40 bg-emerald-500/15 px-4 py-3 text-sm font-bold text-emerald-200">
-              <Check />
-              <span>{avisoIndividual}</span>
-            </div>
-          )}
+        {/* ============ Centro (único con scroll) ============ */}
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
+          <div className="space-y-3">
+            {avisoIndividual && (
+              <div className="flex items-start gap-2.5 rounded-2xl border border-emerald-400/40 bg-emerald-500/15 px-4 py-2.5 text-sm font-bold text-emerald-200">
+                <Check />
+                <span>{avisoIndividual}</span>
+              </div>
+            )}
 
-          {errorLocal && (
-            <div className="rounded-2xl border border-rose-500/40 bg-rose-500/15 px-4 py-3 text-sm font-bold text-rose-200">
-              {errorLocal}
-            </div>
-          )}
+            {errorLocal && (
+              <div className="rounded-2xl border border-rose-500/40 bg-rose-500/15 px-4 py-2.5 text-sm font-bold text-rose-200">
+                {errorLocal}
+              </div>
+            )}
 
-          {mesasPendientesCount > 0 && (
-            <div className="rounded-2xl border border-amber-400/40 bg-amber-400/10 px-4 py-3 text-sm font-semibold text-amber-200">
-              Hay {mesasPendientesCount}{" "}
-              {mesasPendientesCount === 1
-                ? "mesa ocupada o sucia"
-                : "mesas ocupadas o sucias"}
-              . Deben estar disponibles para cerrar la caja general.
-            </div>
-          )}
+            {mesasPendientesCount > 0 && (
+              <div className="rounded-2xl border border-amber-400/40 bg-amber-400/10 px-4 py-2.5 text-sm font-semibold text-amber-200">
+                Hay {mesasPendientesCount}{" "}
+                {mesasPendientesCount === 1
+                  ? "mesa ocupada o sucia"
+                  : "mesas ocupadas o sucias"}
+                . Deben estar disponibles para cerrar la caja general.
+              </div>
+            )}
+          </div>
 
-          {/* Una tarjeta por persona */}
-          {cargandoPersonas ? (
-            <div className="space-y-3">
-              {[0, 1].map((i) => (
+          {/* En PC: personas a la izquierda (cuadrícula) y resumen fijo a la derecha */}
+          <div className="mt-3 grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start xl:grid-cols-[minmax(0,1fr)_390px]">
+            {/* ---------- Personas ---------- */}
+            <div>
+              {cargandoPersonas ? (
+                <div className="grid gap-4 md:grid-cols-2">
+                  {[0, 1].map((i) => (
+                    <div
+                      key={i}
+                      className="h-72 animate-pulse rounded-3xl bg-stone-950"
+                    />
+                  ))}
+                </div>
+              ) : (
                 <div
-                  key={i}
-                  className="h-64 animate-pulse rounded-3xl bg-stone-950"
-                />
-              ))}
-            </div>
-          ) : (
-            listaAuditables.map((cajaP) => {
-              const metrica: MetricaPersona = metricasPorUsuario[
-                cajaP.usuarioId
-              ] ?? {
-                efectivoCobrado: 0,
-                qrCobrado: 0,
-                totalCobrado: 0,
-                egresosPersona: 0,
-                totalConInicial: Number(cajaP.montoInicial.toFixed(2)),
-                cobros: [],
-                egresos: [],
-              };
-
-              const aRendir = esperadoDe(cajaP.montoInicial, metrica);
-
-              const rawRec = (recibidoInput[cajaP.id] ?? "").trim();
-              const numRec = rawRec === "" ? null : Number(rawRec);
-              const dif =
-                numRec !== null && !Number.isNaN(numRec)
-                  ? Number((numRec - aRendir).toFixed(2))
-                  : null;
-
-              const estaEntregado = Boolean(entregadoIds[cajaP.id]);
-              const estaExpandido = expandidoUsuarioId === cajaP.usuarioId;
-              const info = perfilesInfo[cajaP.usuarioId];
-              const usuarioTxt = info?.username
-                ? `@${info.username}`
-                : `ID ${cajaP.usuarioId.slice(0, 4)}`;
-              const ventas = agruparPorPedido(metrica.cobros);
-
-              return (
-                <article
-                  key={cajaP.id}
-                  className={`rounded-3xl border-2 p-4 transition sm:p-5 ${
-                    estaEntregado
-                      ? "border-emerald-400/60 bg-emerald-950/30"
-                      : "border-white/10 bg-stone-950"
+                  className={`grid gap-4 ${
+                    listaAuditables.length > 1 ? "md:grid-cols-2" : ""
                   }`}
                 >
-                  {/* 1. Quién es: tocar para ver sus ventas */}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setExpandidoUsuarioId(
-                        estaExpandido ? null : cajaP.usuarioId,
-                      )
-                    }
-                    aria-expanded={estaExpandido}
-                    className="flex w-full items-center gap-3.5 rounded-2xl text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-amber-400"
-                  >
-                    <Avatar
-                      nombre={cajaP.nombre}
-                      semilla={cajaP.usuarioId}
-                      url={info?.fotoUrl ?? null}
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-xl font-black text-white">
-                        {cajaP.nombre}
-                      </span>
-                      <span className="block truncate text-sm text-stone-400">
-                        {usuarioTxt} · {nombreRol(cajaP.rol)}
-                      </span>
-                      <span className="mt-1 inline-flex items-center gap-1.5 text-sm font-bold text-amber-300">
-                        {estaExpandido
-                          ? "Ocultar sus ventas"
-                          : `Ver sus ventas (${ventas.length})`}
-                        <Chevron abierto={estaExpandido} />
-                      </span>
-                    </span>
-                    <EtiquetaEstado entregado={estaEntregado} dif={dif} />
-                  </button>
+                  {listaAuditables.map((cajaP) => {
+                    const metrica: MetricaPersona = metricasPorUsuario[
+                      cajaP.usuarioId
+                    ] ?? {
+                      efectivoCobrado: 0,
+                      qrCobrado: 0,
+                      totalCobrado: 0,
+                      egresosPersona: 0,
+                      totalConInicial: Number(cajaP.montoInicial.toFixed(2)),
+                      cobros: [],
+                      egresos: [],
+                    };
 
-                  {/* Desglose al tocar el nombre */}
-                  {estaExpandido && (
-                    <div className="mt-3 space-y-3 rounded-2xl border border-white/10 bg-stone-900 p-3.5">
-                      {ventas.length === 0 && metrica.egresos.length === 0 && (
-                        <p className="py-3 text-center text-sm text-stone-400">
-                          {cajaP.nombre} no tiene ventas en este turno.
-                        </p>
-                      )}
+                    const aRendir = esperadoDe(cajaP.montoInicial, metrica);
 
-                      {ventas.length > 0 && (
-                        <div>
-                          <p className="mb-1.5 text-sm font-bold text-white">
-                            Ventas de {cajaP.nombre}
-                          </p>
-                          <ul className="max-h-60 divide-y divide-white/[0.07] overflow-y-auto rounded-xl bg-stone-950">
-                            {ventas.map((v) => (
-                              <li
-                                key={v.id}
-                                className="flex items-center justify-between gap-3 px-3 py-2.5"
-                              >
-                                <div className="min-w-0">
-                                  <p className="truncate text-sm font-bold text-white">
-                                    {v.etiqueta}
-                                  </p>
-                                  <p className="text-xs text-stone-400">
-                                    {formatHora(v.hora)} ·{" "}
-                                    {v.partes
-                                      .map(
-                                        (p) =>
-                                          `${nombreMetodo(p.metodo)} ${bs(p.monto)}`,
-                                      )
-                                      .join(" + ")}
-                                  </p>
-                                </div>
-                                <span className="shrink-0 text-base font-black tabular-nums text-emerald-300">
-                                  {bs(v.total)}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                          <p className="mt-1.5 text-xs text-stone-400">
-                            Efectivo {bs(metrica.efectivoCobrado)} · QR{" "}
-                            {bs(metrica.qrCobrado)}
-                          </p>
-                        </div>
-                      )}
+                    const rawRec = (recibidoInput[cajaP.id] ?? "").trim();
+                    const numRec = rawRec === "" ? null : Number(rawRec);
+                    const dif =
+                      numRec !== null && !Number.isNaN(numRec)
+                        ? Number((numRec - aRendir).toFixed(2))
+                        : null;
 
-                      {metrica.egresos.length > 0 && (
-                        <div>
-                          <p className="mb-1.5 text-sm font-bold text-rose-300">
-                            Egresos descontados
-                          </p>
-                          <ul className="divide-y divide-white/[0.07] rounded-xl bg-rose-950/30">
-                            {metrica.egresos.map((eg) => (
-                              <li
-                                key={eg.id}
-                                className="flex items-center justify-between gap-3 px-3 py-2.5"
-                              >
-                                <div className="min-w-0">
-                                  <p className="truncate text-sm font-bold text-rose-200">
-                                    {eg.motivo}
-                                  </p>
-                                  <p className="text-xs text-stone-400">
-                                    {formatHora(eg.hora)}
-                                  </p>
-                                </div>
-                                <span className="shrink-0 text-base font-black tabular-nums text-rose-300">
-                                  − {bs(eg.monto)}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </div>
-                  )}
+                    const estaEntregado = Boolean(entregadoIds[cajaP.id]);
+                    const estaExpandido =
+                      expandidoUsuarioId === cajaP.usuarioId;
+                    const info = perfilesInfo[cajaP.usuarioId];
+                    const usuarioTxt = info?.username
+                      ? `@${info.username}`
+                      : `ID ${cajaP.usuarioId.slice(0, 4)}`;
+                    const ventas = agruparPorPedido(metrica.cobros);
 
-                  {/* 2. Cuánto debe entregar */}
-                  <div className="mt-4 rounded-2xl bg-stone-900 p-4">
-                    <p className="text-sm font-semibold text-stone-300">
-                      Debe entregar (a rendir)
-                    </p>
-                    <p className="mt-0.5 text-4xl font-black tabular-nums text-amber-300 sm:text-5xl">
-                      {bs(aRendir)}
-                    </p>
-                    <div className="mt-3 flex flex-wrap items-center gap-2">
-                      <Pieza
-                        etiqueta="Monto inicial"
-                        valor={bs(cajaP.montoInicial)}
-                      />
-                      <span className="text-lg font-bold text-stone-500">
-                        +
-                      </span>
-                      <Pieza
-                        etiqueta="Ventas en efectivo"
-                        valor={bs(metrica.efectivoCobrado)}
-                        tono="text-emerald-300"
-                      />
-                      {metrica.egresosPersona > 0 && (
-                        <>
-                          <span className="text-lg font-bold text-stone-500">
-                            −
-                          </span>
-                          <Pieza
-                            etiqueta="Egresos"
-                            valor={bs(metrica.egresosPersona)}
-                            tono="text-rose-300"
+                    return (
+                      <article
+                        key={cajaP.id}
+                        className={`flex min-w-0 flex-col gap-3 rounded-3xl border-2 p-4 transition ${
+                          estaEntregado
+                            ? "border-emerald-400/60 bg-emerald-950/30"
+                            : "border-white/10 bg-stone-950"
+                        }`}
+                      >
+                        {/* Persona + estado */}
+                        <div className="flex items-center gap-3">
+                          <Avatar
+                            nombre={cajaP.nombre}
+                            semilla={cajaP.usuarioId}
+                            url={info?.fotoUrl ?? null}
                           />
-                        </>
-                      )}
-                    </div>
-                    <p className="mt-3 text-sm text-sky-300">
-                      Cobrado por QR: {bs(metrica.qrCobrado)}{" "}
-                      <span className="text-stone-400">
-                        (va al banco, no se entrega en mano)
-                      </span>
-                    </p>
-                  </div>
-
-                  {/* 3. Cuánto entrega y botón */}
-                  <div className="mt-4">
-                    <label
-                      htmlFor={`recibido-${cajaP.id}`}
-                      className="block text-sm font-bold text-white"
-                    >
-                      Dinero que entrega (Bs)
-                    </label>
-                    <input
-                      id={`recibido-${cajaP.id}`}
-                      type="number"
-                      inputMode="decimal"
-                      step="0.01"
-                      min="0"
-                      value={recibidoInput[cajaP.id] ?? ""}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setRecibidoInput((prev) => ({
-                          ...prev,
-                          [cajaP.id]: val,
-                        }));
-                        setEntregadoIds((prev) => ({
-                          ...prev,
-                          [cajaP.id]: false,
-                        }));
-                      }}
-                      placeholder="0.00"
-                      className="mt-1.5 h-16 w-full rounded-2xl border-2 border-amber-400/50 bg-stone-900 px-4 text-right text-3xl font-black tabular-nums text-white placeholder:font-normal placeholder:text-stone-600 focus-visible:border-amber-300 focus-visible:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRecibidoInput((prev) => ({
-                          ...prev,
-                          [cajaP.id]: String(aRendir),
-                        }));
-                        setEntregadoIds((prev) => ({
-                          ...prev,
-                          [cajaP.id]: false,
-                        }));
-                      }}
-                      className="mt-2 text-sm font-bold text-amber-300 underline underline-offset-4 hover:text-amber-200"
-                    >
-                      Entregó el monto exacto ({bs(aRendir)})
-                    </button>
-
-                    {/* Diferencia */}
-                    {dif !== null && Math.abs(dif) >= 0.005 && (
-                      <div className="mt-3">
-                        {dif < 0 ? (
-                          <div className="space-y-2 rounded-2xl border border-rose-400/40 bg-rose-500/10 p-3.5">
-                            <p className="text-base font-black text-rose-300">
-                              Faltan {bs(Math.abs(dif))}
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-lg font-black text-white">
+                              {cajaP.nombre}
                             </p>
-                            <label className="block text-sm text-rose-100">
-                              Motivo (opcional)
-                              <input
-                                type="text"
-                                value={obsInput[cajaP.id] ?? ""}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setObsInput((prev) => ({
+                            <p className="truncate text-sm text-stone-400">
+                              {usuarioTxt} · {nombreRol(cajaP.rol)}
+                            </p>
+                          </div>
+                          <EtiquetaEstado entregado={estaEntregado} dif={dif} />
+                        </div>
+
+                        {/* Botón para ver ventas */}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandidoUsuarioId(
+                              estaExpandido ? null : cajaP.usuarioId,
+                            )
+                          }
+                          aria-expanded={estaExpandido}
+                          className="inline-flex items-center gap-1.5 self-start rounded-lg text-sm font-bold text-amber-300 hover:text-amber-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-amber-400"
+                        >
+                          {estaExpandido
+                            ? "Ocultar sus ventas"
+                            : `Ver sus ventas (${ventas.length})`}
+                          <Chevron abierto={estaExpandido} />
+                        </button>
+
+                        {/* Desglose desplegable */}
+                        {estaExpandido && (
+                          <div className="space-y-3 rounded-2xl border border-white/10 bg-stone-900 p-3">
+                            {ventas.length === 0 &&
+                              metrica.egresos.length === 0 && (
+                                <p className="py-2 text-center text-sm text-stone-400">
+                                  {cajaP.nombre} no tiene ventas en este turno.
+                                </p>
+                              )}
+
+                            {ventas.length > 0 && (
+                              <div>
+                                <p className="mb-2 text-sm font-bold text-white">
+                                  Ventas de {cajaP.nombre}
+                                </p>
+                                <ul className="max-h-52 divide-y divide-white/[0.07] overflow-y-auto overscroll-contain rounded-xl border border-white/[0.06] bg-stone-950">
+                                  {ventas.map((v) => (
+                                    <li
+                                      key={v.id}
+                                      className="flex items-center justify-between gap-3 px-3 py-2"
+                                    >
+                                      <div className="min-w-0">
+                                        <p className="truncate text-sm font-bold text-white">
+                                          {v.etiqueta}
+                                        </p>
+                                        <p className="text-xs text-stone-400">
+                                          {formatHora(v.hora)} ·{" "}
+                                          {v.partes
+                                            .map(
+                                              (p) =>
+                                                `${nombreMetodo(p.metodo)} ${bs(p.monto)}`,
+                                            )
+                                            .join(" + ")}
+                                        </p>
+                                      </div>
+                                      <span className="shrink-0 text-base font-black tabular-nums text-emerald-300">
+                                        {bs(v.total)}
+                                      </span>
+                                    </li>
+                                  ))}
+                                </ul>
+                                <p className="mt-2 text-xs text-stone-400">
+                                  Efectivo {bs(metrica.efectivoCobrado)} · QR{" "}
+                                  {bs(metrica.qrCobrado)}
+                                </p>
+                              </div>
+                            )}
+
+                            {metrica.egresos.length > 0 && (
+                              <div>
+                                <p className="mb-2 text-sm font-bold text-rose-300">
+                                  Egresos descontados
+                                </p>
+                                <ul className="max-h-40 divide-y divide-white/[0.07] overflow-y-auto overscroll-contain rounded-xl border border-rose-500/20 bg-rose-950/30">
+                                  {metrica.egresos.map((eg) => (
+                                    <li
+                                      key={eg.id}
+                                      className="flex items-center justify-between gap-3 px-3 py-2"
+                                    >
+                                      <div className="min-w-0">
+                                        <p className="truncate text-sm font-bold text-rose-200">
+                                          {eg.motivo}
+                                        </p>
+                                        <p className="text-xs text-stone-400">
+                                          {formatHora(eg.hora)}
+                                        </p>
+                                      </div>
+                                      <span className="shrink-0 text-base font-black tabular-nums text-rose-300">
+                                        − {bs(eg.monto)}
+                                      </span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* A rendir */}
+                        <div className="rounded-2xl bg-stone-900 p-3.5">
+                          <p className="text-sm font-semibold text-stone-300">
+                            Debe entregar (a rendir)
+                          </p>
+                          <p className="mt-0.5 text-3xl font-black tabular-nums text-amber-300">
+                            {bs(aRendir)}
+                          </p>
+                          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                            <Pieza
+                              etiqueta="Monto inicial"
+                              valor={bs(cajaP.montoInicial)}
+                            />
+                            <span className="font-bold text-stone-500">+</span>
+                            <Pieza
+                              etiqueta="Ventas en efectivo"
+                              valor={bs(metrica.efectivoCobrado)}
+                              tono="text-emerald-300"
+                            />
+                            {metrica.egresosPersona > 0 && (
+                              <>
+                                <span className="font-bold text-stone-500">
+                                  −
+                                </span>
+                                <Pieza
+                                  etiqueta="Egresos"
+                                  valor={bs(metrica.egresosPersona)}
+                                  tono="text-rose-300"
+                                />
+                              </>
+                            )}
+                          </div>
+                          <p className="mt-2.5 border-t border-white/[0.06] pt-2 text-xs text-sky-300">
+                            Cobrado por QR: <b>{bs(metrica.qrCobrado)}</b>{" "}
+                            <span className="text-stone-400">
+                              (va al banco, no se entrega en mano)
+                            </span>
+                          </p>
+                        </div>
+
+                        {/* Dinero entregado */}
+                        <div className="flex flex-1 flex-col justify-between gap-3 rounded-2xl border border-white/[0.06] bg-stone-900/60 p-3.5">
+                          <div>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <label
+                                htmlFor={`recibido-${cajaP.id}`}
+                                className="text-sm font-bold text-white"
+                              >
+                                Dinero que entrega (Bs)
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRecibidoInput((prev) => ({
                                     ...prev,
-                                    [cajaP.id]: val,
+                                    [cajaP.id]: String(aRendir),
                                   }));
                                   setEntregadoIds((prev) => ({
                                     ...prev,
                                     [cajaP.id]: false,
                                   }));
                                 }}
-                                placeholder="Escribe el motivo si lo hay"
-                                className="mt-1 h-12 w-full rounded-xl border border-white/15 bg-stone-900 px-3 text-base text-white placeholder:text-stone-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-300"
-                              />
-                            </label>
-                            <p className="text-xs text-stone-400">
-                              Si lo dejas vacío se guarda: «
-                              {MOTIVO_FALTANTE_DEFECTO}».
-                            </p>
+                                className="text-xs font-bold text-amber-300 underline underline-offset-4 hover:text-amber-200"
+                              >
+                                Monto exacto ({bs(aRendir)})
+                              </button>
+                            </div>
+
+                            <input
+                              id={`recibido-${cajaP.id}`}
+                              type="number"
+                              inputMode="decimal"
+                              step="0.01"
+                              min="0"
+                              value={recibidoInput[cajaP.id] ?? ""}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setRecibidoInput((prev) => ({
+                                  ...prev,
+                                  [cajaP.id]: val,
+                                }));
+                                setEntregadoIds((prev) => ({
+                                  ...prev,
+                                  [cajaP.id]: false,
+                                }));
+                              }}
+                              placeholder="0.00"
+                              onWheel={(e) => e.currentTarget.blur()}
+                              onKeyDown={(e) => {
+                                if (e.key === "ArrowUp" || e.key === "ArrowDown")
+                                  e.preventDefault();
+                              }}
+                              className="mt-2 h-12 w-full rounded-2xl border-2 border-amber-400/50 bg-stone-950 px-4 text-right text-2xl font-black tabular-nums text-white [appearance:textfield] placeholder:font-normal placeholder:text-stone-600 focus-visible:border-amber-300 focus-visible:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                            />
+
+                            {dif !== null && Math.abs(dif) >= 0.005 && (
+                              <div className="mt-2.5">
+                                {dif < 0 ? (
+                                  <div className="space-y-1.5 rounded-2xl border border-rose-400/40 bg-rose-500/10 p-3">
+                                    <p className="text-sm font-black text-rose-300">
+                                      Faltan {bs(Math.abs(dif))}
+                                    </p>
+                                    <label className="block text-xs text-rose-100">
+                                      Motivo (opcional)
+                                      <input
+                                        type="text"
+                                        value={obsInput[cajaP.id] ?? ""}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setObsInput((prev) => ({
+                                            ...prev,
+                                            [cajaP.id]: val,
+                                          }));
+                                          setEntregadoIds((prev) => ({
+                                            ...prev,
+                                            [cajaP.id]: false,
+                                          }));
+                                        }}
+                                        placeholder="Escribe el motivo si lo hay"
+                                        className="mt-1 h-10 w-full rounded-xl border border-white/15 bg-stone-950 px-3 text-sm text-white placeholder:text-stone-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-300"
+                                      />
+                                    </label>
+                                    <p className="text-[11px] text-stone-400">
+                                      Vacío → «{MOTIVO_FALTANTE_DEFECTO}».
+                                    </p>
+                                  </div>
+                                ) : (
+                                  <div className="rounded-2xl border border-sky-400/40 bg-sky-500/10 p-3">
+                                    <p className="text-sm font-black text-sky-300">
+                                      Excedente de {bs(dif)}
+                                    </p>
+                                    <p className="text-xs text-stone-300">
+                                      Entregó más de lo esperado. Se guarda
+                                      como excedente.
+                                    </p>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {dif !== null && Math.abs(dif) < 0.005 && (
+                              <p className="mt-2 text-xs font-bold text-emerald-300">
+                                El monto cuadra exacto.
+                              </p>
+                            )}
                           </div>
-                        ) : (
-                          <div className="rounded-2xl border border-sky-400/40 bg-sky-500/10 p-3.5">
-                            <p className="text-base font-black text-sky-300">
-                              Excedente de {bs(dif)}
-                            </p>
-                            <p className="text-sm text-stone-300">
-                              Entregó más de lo esperado. Se guarda como
-                              excedente, no hace falta explicar nada.
-                            </p>
-                          </div>
+
+                          <button
+                            type="button"
+                            disabled={guardandoCajaId === cajaP.id}
+                            onClick={() =>
+                              void handleMarcarEntregadoPersona(cajaP)
+                            }
+                            className={`flex h-12 w-full items-center justify-center gap-2 rounded-2xl text-base font-black transition active:scale-[0.99] disabled:opacity-50 ${
+                              estaEntregado
+                                ? "border-2 border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
+                                : "bg-emerald-400 text-stone-950 hover:bg-emerald-300"
+                            }`}
+                          >
+                            {guardandoCajaId === cajaP.id ? (
+                              "Guardando…"
+                            ) : estaEntregado ? (
+                              <>
+                                <Check /> Entregado y guardado
+                              </>
+                            ) : (
+                              "Entregado"
+                            )}
+                          </button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* ---------- Resumen general (fijo a la derecha en PC) ---------- */}
+            <aside className="min-w-0 space-y-3 rounded-3xl border-2 border-white/10 bg-stone-950 p-4 lg:sticky lg:top-0">
+              <h3 className="text-lg font-black text-white">
+                Resumen general del turno
+              </h3>
+
+              {cargandoResumen || !resumenGeneral ? (
+                <div className="h-56 animate-pulse rounded-2xl bg-stone-900" />
+              ) : (
+                <>
+                  <div className="rounded-2xl border-2 border-emerald-400/40 bg-emerald-500/10 p-3.5">
+                    <p className="text-sm font-bold text-emerald-300">
+                      Efectivo esperado general
+                    </p>
+                    <p className="mt-0.5 break-words text-3xl font-black tabular-nums text-white">
+                      {bs(resumenGeneral.efectivoEnCaja)}
+                    </p>
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                      <Pieza
+                        etiqueta="Monto inicial"
+                        valor={bs(resumenGeneral.montoInicial)}
+                      />
+                      <span className="font-bold text-stone-500">+</span>
+                      <Pieza
+                        etiqueta="Cobrado en efectivo"
+                        valor={bs(resumenGeneral.efectivoCobrado)}
+                        tono="text-emerald-300"
+                      />
+                      <span className="font-bold text-stone-500">−</span>
+                      <Pieza
+                        etiqueta="Egresos"
+                        valor={bs(resumenGeneral.egresos)}
+                        tono="text-rose-300"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="min-w-0 rounded-2xl border-2 border-sky-400/40 bg-sky-500/10 p-3">
+                      <p className="text-sm font-bold text-sky-300">Total QR</p>
+                      <p className="mt-0.5 break-words text-xl font-black tabular-nums text-white">
+                        {bs(resumenGeneral.totalQr)}
+                      </p>
+                    </div>
+                    <div className="min-w-0 rounded-2xl border-2 border-amber-400/40 bg-amber-400/10 p-3">
+                      <p className="text-sm font-bold text-amber-300">
+                        Total general
+                      </p>
+                      <p className="mt-0.5 break-words text-xl font-black tabular-nums text-white">
+                        {bs(
+                          resumenGeneral.efectivoEnCaja +
+                            resumenGeneral.totalQr +
+                            resumenGeneral.otrosCobrado,
                         )}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="mb-2 text-sm font-bold text-stone-200">
+                      Ventas por negocio
+                    </p>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="min-w-0 rounded-2xl border-2 border-orange-400/50 bg-orange-500/10 p-3">
+                        <p className="text-sm font-black text-orange-300">
+                          Churrasquería
+                        </p>
+                        <p className="mt-0.5 break-words text-xl font-black tabular-nums text-white">
+                          {bs(resumenGeneral.churrasqueriaBs)}
+                        </p>
                       </div>
-                    )}
-
-                    {dif !== null && Math.abs(dif) < 0.005 && (
-                      <p className="mt-3 text-sm font-bold text-emerald-300">
-                        El monto cuadra exacto.
-                      </p>
-                    )}
-
-                    <button
-                      type="button"
-                      disabled={guardandoCajaId === cajaP.id}
-                      onClick={() => void handleMarcarEntregadoPersona(cajaP)}
-                      className={`mt-3 flex h-16 w-full items-center justify-center gap-2 rounded-2xl text-xl font-black transition active:scale-[0.99] disabled:opacity-50 ${
-                        estaEntregado
-                          ? "border-2 border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
-                          : "bg-emerald-400 text-stone-950 hover:bg-emerald-300"
-                      }`}
-                    >
-                      {guardandoCajaId === cajaP.id ? (
-                        "Guardando…"
-                      ) : estaEntregado ? (
-                        <>
-                          <Check /> Entregado y guardado
-                        </>
-                      ) : (
-                        "Entregado"
-                      )}
-                    </button>
-                  </div>
-                </article>
-              );
-            })
-          )}
-
-          {/* Resumen general del turno (siempre visible) */}
-          <section className="space-y-3 rounded-3xl border-2 border-white/10 bg-stone-950 p-4 sm:p-5">
-            <h3 className="text-lg font-black text-white">
-              Resumen general del turno
-            </h3>
-
-            {cargandoResumen || !resumenGeneral ? (
-              <div className="h-40 animate-pulse rounded-2xl bg-stone-900" />
-            ) : (
-              <>
-                {/* Efectivo esperado general: con todo descontado */}
-                <div className="rounded-2xl border-2 border-emerald-400/40 bg-emerald-500/10 p-4">
-                  <p className="text-sm font-bold text-emerald-300">
-                    Efectivo esperado general
-                  </p>
-                  <p className="mt-0.5 text-4xl font-black tabular-nums text-white">
-                    {bs(resumenGeneral.efectivoEnCaja)}
-                  </p>
-                  <div className="mt-3 flex flex-wrap items-center gap-2">
-                    <Pieza
-                      etiqueta="Monto inicial"
-                      valor={bs(resumenGeneral.montoInicial)}
-                    />
-                    <span className="text-lg font-bold text-stone-500">+</span>
-                    <Pieza
-                      etiqueta="Cobrado en efectivo"
-                      valor={bs(resumenGeneral.efectivoCobrado)}
-                      tono="text-emerald-300"
-                    />
-                    <span className="text-lg font-bold text-stone-500">−</span>
-                    <Pieza
-                      etiqueta="Egresos"
-                      valor={bs(resumenGeneral.egresos)}
-                      tono="text-rose-300"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="rounded-2xl border-2 border-sky-400/40 bg-sky-500/10 p-4">
-                    <p className="text-sm font-bold text-sky-300">Total QR</p>
-                    <p className="mt-0.5 text-3xl font-black tabular-nums text-white">
-                      {bs(resumenGeneral.totalQr)}
-                    </p>
-                  </div>
-                  <div className="rounded-2xl border-2 border-amber-400/40 bg-amber-400/10 p-4">
-                    <p className="text-sm font-bold text-amber-300">
-                      Total general del turno
-                    </p>
-                    <p className="mt-0.5 text-3xl font-black tabular-nums text-white">
-                      {bs(
-                        resumenGeneral.efectivoEnCaja +
-                          resumenGeneral.totalQr +
-                          resumenGeneral.otrosCobrado,
-                      )}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Cada negocio por separado */}
-                <div className="pt-1">
-                  <p className="mb-2 text-sm font-bold text-stone-200">
-                    Ventas por negocio
-                  </p>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="rounded-2xl border-2 border-orange-400/50 bg-orange-500/10 p-4">
-                      <p className="text-base font-black text-orange-300">
-                        Churrasquería
-                      </p>
-                      <p className="mt-0.5 text-3xl font-black tabular-nums text-white">
-                        {bs(resumenGeneral.churrasqueriaBs)}
-                      </p>
+                      <div className="min-w-0 rounded-2xl border-2 border-violet-400/50 bg-violet-500/10 p-3">
+                        <p className="text-sm font-black text-violet-300">
+                          Hamburguesería
+                        </p>
+                        <p className="mt-0.5 break-words text-xl font-black tabular-nums text-white">
+                          {bs(resumenGeneral.hamburgueseriaBs)}
+                        </p>
+                      </div>
                     </div>
-                    <div className="rounded-2xl border-2 border-violet-400/50 bg-violet-500/10 p-4">
-                      <p className="text-base font-black text-violet-300">
-                        Hamburguesería
+                    {resumenGeneral.bebidasCompartidasBs > 0 && (
+                      <p className="mt-3 flex items-center justify-between gap-2 rounded-xl bg-white/5 px-3 py-2 text-xs text-stone-300">
+                        <span>Bebidas compartidas (50/50)</span>
+                        <span className="font-black tabular-nums text-emerald-300">
+                          {bs(resumenGeneral.bebidasCompartidasBs)}
+                        </span>
                       </p>
-                      <p className="mt-0.5 text-3xl font-black tabular-nums text-white">
-                        {bs(resumenGeneral.hamburgueseriaBs)}
-                      </p>
-                    </div>
+                    )}
                   </div>
-                  {resumenGeneral.bebidasCompartidasBs > 0 && (
-                    <p className="mt-2.5 flex items-center justify-between rounded-xl bg-white/5 px-3.5 py-2.5 text-sm text-stone-300">
-                      <span>Bebidas compartidas (se reparten 50/50)</span>
-                      <span className="font-black tabular-nums text-emerald-300">
-                        {bs(resumenGeneral.bebidasCompartidasBs)}
-                      </span>
-                    </p>
-                  )}
-                </div>
-              </>
-            )}
-          </section>
+                </>
+              )}
+            </aside>
+          </div>
         </div>
 
-        {/* Pie fijo */}
-        <footer className="space-y-3 border-t border-white/[0.08] bg-stone-900 px-5 pb-[max(1rem,env(safe-area-inset-bottom))] pt-4">
+        {/* ============ Pie fijo ============ */}
+        <footer className="flex shrink-0 flex-col gap-3 border-t border-white/[0.08] bg-stone-900 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <p
             className={`text-sm font-semibold ${
               cierreGeneralBloqueado ? "text-amber-300" : "text-emerald-300"
@@ -1384,7 +1431,7 @@ export function ModalCierreJornada({
               type="button"
               onClick={onCerrarModal}
               disabled={procesandoGeneral}
-              className="h-14 flex-1 rounded-2xl border border-white/15 text-base font-bold text-stone-200 hover:bg-white/5 disabled:opacity-50 sm:flex-none sm:px-7"
+              className="h-12 flex-1 rounded-2xl border border-white/15 px-6 text-sm font-bold text-stone-200 transition hover:bg-white/5 disabled:opacity-50 sm:flex-none"
             >
               Cancelar
             </button>
@@ -1392,13 +1439,14 @@ export function ModalCierreJornada({
               type="button"
               disabled={cierreGeneralBloqueado}
               onClick={() => void handleConfirmarGeneral()}
-              className="h-14 flex-[2] rounded-2xl bg-rose-500 text-base font-black text-white transition hover:bg-rose-400 disabled:cursor-not-allowed disabled:opacity-40"
+              className="h-12 flex-[2] rounded-2xl bg-rose-500 px-6 text-sm font-black text-white transition hover:bg-rose-400 disabled:cursor-not-allowed disabled:opacity-40 sm:flex-none"
             >
               {procesandoGeneral ? "Cerrando…" : "Confirmar cierre general"}
             </button>
           </div>
         </footer>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
