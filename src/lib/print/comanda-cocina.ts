@@ -49,6 +49,7 @@ export type EventoImpresionCocina =
       destino: string;
       entregaA?: string | null;
       mesero: string;
+      cobradoPor?: string | null;
       metodo: "efectivo" | "qr" | "mixto";
       subtotal: number;
       propina: number;
@@ -87,7 +88,6 @@ function normalizarComparacion(texto: string): string {
     .trim();
 }
 
-// Quita el "[Pedido por: X]" (ya sale en el banner del mesero) y deja el resto de la nota.
 function limpiarNotaImpresion(nota?: string | null): string {
   if (!nota) return "";
   return limpiarTextoImpresion(nota)
@@ -97,12 +97,28 @@ function limpiarNotaImpresion(nota?: string | null): string {
     .join(" | ");
 }
 
-function bloqueEntregaHtml(entrega: string, destino: string): string {
+function esPedidoParaLlevar(
+  mesaId: string | null | undefined,
+  destino: string,
+  entrega: string,
+): boolean {
+  if (!mesaId) return true;
+  const texto = `${destino} ${entrega}`.toLowerCase();
+  return texto.includes("para llevar") || /\bll-\d+/i.test(texto);
+}
+
+function bloqueEntregaHtml(
+  entrega: string,
+  destino: string,
+  llevar: boolean,
+): string {
   const iguales =
     normalizarComparacion(entrega) === normalizarComparacion(destino);
+  const etiquetaTipo = llevar ? "PARA LLEVAR" : "MESA";
   return `
-    <div class="entrega">ENTREGAR / DEJAR EN: ${escaparHtml(entrega)}</div>
-    ${iguales ? "" : `<div><strong>Destino:</strong> ${escaparHtml(destino)}</div>`}
+    <div class="tipo-pedido">${etiquetaTipo}</div>
+    <div class="entrega">${escaparHtml(entrega)}</div>
+    ${iguales ? "" : `<div class="detalle"><b>Destino:</b> ${escaparHtml(destino)}</div>`}
   `;
 }
 
@@ -139,7 +155,7 @@ export function leerCantidadesComandadasPersistentes(
         acumulado[String(k)] = Math.max(acumulado[String(k)] || 0, cant);
       }
     } catch {
-      /* ignorar error de storage */
+      /* ignorar */
     }
   };
 
@@ -290,35 +306,113 @@ function imprimirHtmlTicket(titulo: string, htmlCuerpo: string) {
   <meta charset="UTF-8" />
   <title>${escaparHtml(titulo)}</title>
   <style>
-    @page { margin: 4mm; }
+    @page {
+      size: 72.1mm auto;
+      margin: 0;
+    }
+    * {
+      box-sizing: border-box;
+    }
     body {
-      font-family: monospace, sans-serif;
-      font-size: 12px;
+      font-family: "Arial Narrow", Arial, Helvetica, sans-serif;
+      font-size: 15px;
+      line-height: 1.15;
       color: #000;
       margin: 0;
-      padding: 6px;
-      width: 76mm;
+      padding: 1px 2px 2px;
+      width: 72mm;
+      max-width: 72.1mm;
+      overflow-x: hidden;
     }
-    h2 { font-size: 15px; text-align: center; margin: 0 0 6px; }
+    h2 {
+      font-size: 18px;
+      font-weight: 900;
+      text-align: center;
+      margin: 0 0 2px;
+      padding-bottom: 2px;
+      border-bottom: 2px solid #000;
+    }
     .mesero-banner {
-      font-size: 16px;
+      font-size: 19px;
       font-weight: 900;
       text-transform: uppercase;
-      letter-spacing: 0.4px;
-      margin: 6px 0;
-      padding: 5px 6px;
+      text-align: center;
+      margin: 2px 0;
+      padding: 2px 3px;
       border: 2px solid #000;
-      background: #f3f3f3;
+      background: #e5e5e5;
       word-break: break-word;
     }
-    .meta { font-size: 11px; margin-bottom: 6px; border-bottom: 1px dashed #000; padding-bottom: 6px; }
-    .entrega { font-size: 12px; font-weight: bold; margin: 4px 0; padding: 3px 4px; border: 1px solid #000; word-break: break-word; }
-    .item { margin: 6px 0; padding-bottom: 5px; border-bottom: 1px dotted #000; }
-    .item-top { font-weight: bold; font-size: 13px; }
-    .sub { font-size: 10px; margin-top: 2px; }
-    .totales { font-size: 11px; margin-top: 6px; border-top: 1px dashed #000; padding-top: 6px; }
-    .total-final { font-size: 14px; font-weight: bold; margin-top: 4px; }
-    .alerta { font-weight: bold; border: 1px solid #000; padding: 4px; margin-bottom: 6px; text-align: center; }
+    .tipo-pedido {
+      font-size: 15px;
+      font-weight: 900;
+      text-align: center;
+      text-transform: uppercase;
+      margin: 2px 0;
+      padding: 1px 3px;
+      border: 1.5px solid #000;
+    }
+    .entrega {
+      font-size: 17px;
+      font-weight: 900;
+      margin: 2px 0;
+      padding: 2px 3px;
+      border: 2px solid #000;
+      word-break: break-word;
+    }
+    .meta {
+      margin-bottom: 2px;
+      padding-bottom: 2px;
+      border-bottom: 2px dashed #000;
+    }
+    .detalle {
+      font-size: 13px;
+      font-weight: 700;
+      margin-top: 1px;
+      word-break: break-word;
+    }
+    .item {
+      margin: 2px 0;
+      padding-bottom: 2px;
+      border-bottom: 1.5px dashed #000;
+    }
+    .item-top {
+      font-weight: 900;
+      font-size: 18px;
+      line-height: 1.12;
+      word-break: break-word;
+    }
+    .badge-nuevo {
+      font-size: 13px;
+      font-weight: 900;
+    }
+    .sub {
+      font-size: 13px;
+      font-weight: 700;
+      margin-top: 1px;
+      word-break: break-word;
+    }
+    .totales {
+      font-size: 14px;
+      font-weight: 800;
+      margin-top: 2px;
+      padding-top: 2px;
+      border-top: 2px solid #000;
+    }
+    .total-final {
+      font-size: 20px;
+      font-weight: 900;
+      margin-top: 2px;
+    }
+    .alerta {
+      font-weight: 900;
+      font-size: 15px;
+      border: 2px solid #000;
+      padding: 2px;
+      margin-bottom: 2px;
+      text-align: center;
+      text-transform: uppercase;
+    }
   </style>
 </head>
 <body>
@@ -360,6 +454,11 @@ export async function enviarComandaCocina(payload: {
   const entregaLimpia = payload.entregaA
     ? limpiarTextoImpresion(payload.entregaA)
     : destinoLimpio;
+  const llevar = esPedidoParaLlevar(
+    payload.mesaId,
+    destinoLimpio,
+    entregaLimpia,
+  );
 
   if (payload.soloRemoto || !esEstacionImpresionLocalActiva()) {
     return emitirEventoCocinaACaja({
@@ -383,7 +482,7 @@ export async function enviarComandaCocina(payload: {
       const notaLimpia = limpiarNotaImpresion(it.notas);
       return `
         <div class="item">
-          <div class="item-top">${it.cantidad}x ${escaparHtml(nombreLimpio)} ${it.recienPedido ? "[NUEVO]" : ""}</div>
+          <div class="item-top">${it.cantidad}x ${escaparHtml(nombreLimpio)} ${it.recienPedido ? `<span class="badge-nuevo">[NUEVO]</span>` : ""}</div>
           <div class="sub">Hora: ${escaparHtml(it.horaPedido)}</div>
           ${notaLimpia ? `<div class="sub">Nota: ${escaparHtml(notaLimpia)}</div>` : ""}
         </div>
@@ -394,12 +493,11 @@ export async function enviarComandaCocina(payload: {
   imprimirHtmlTicket(
     "Comanda de Cocina",
     `
-      <h2>COMANDA DE COCINA</h2>
-      <div class="mesero-banner">MESERO: ${escaparHtml(meseroLimpio)}</div>
+      <h2>COMANDA COCINA</h2>
+      <div class="mesero-banner">${escaparHtml(meseroLimpio)}</div>
       <div class="meta">
-        ${bloqueEntregaHtml(entregaLimpia, destinoLimpio)}
-        <div><strong>Hora envio:</strong> ${escaparHtml(payload.horaEnvio)}</div>
-        ${payload.pedidoId ? `<div><strong>Pedido:</strong> ${escaparHtml(payload.pedidoId.slice(0, 8))}</div>` : ""}
+        ${bloqueEntregaHtml(entregaLimpia, destinoLimpio, llevar)}
+        <div class="detalle"><b>Hora:</b> ${escaparHtml(payload.horaEnvio)}</div>
       </div>
       ${itemsHtml}
     `,
@@ -425,6 +523,11 @@ export async function enviarCambioOAnulacionCocina(payload: {
   const entregaLimpia = payload.entregaA
     ? limpiarTextoImpresion(payload.entregaA)
     : destinoLimpio;
+  const llevar = esPedidoParaLlevar(
+    payload.mesaId,
+    destinoLimpio,
+    entregaLimpia,
+  );
   const nombreQuitado = limpiarTextoImpresion(payload.itemQuitado.nombre);
   const notaQuitado = limpiarNotaImpresion(payload.itemQuitado.notas);
 
@@ -459,7 +562,7 @@ export async function enviarCambioOAnulacionCocina(payload: {
     reemplazoHtml = `
       <div class="item">
         <div class="item-top">REEMPLAZO: ${payload.itemNuevo.cantidad}x ${escaparHtml(nombreNuevo)}</div>
-        <div class="sub">PREPARAR EN SU LUGAR · Hora: ${escaparHtml(horaEvento)}</div>
+        <div class="sub">PREPARAR · ${escaparHtml(horaEvento)}</div>
         ${notaNuevo ? `<div class="sub">Nota: ${escaparHtml(notaNuevo)}</div>` : ""}
       </div>
     `;
@@ -468,11 +571,11 @@ export async function enviarCambioOAnulacionCocina(payload: {
   imprimirHtmlTicket(
     "Cambio en Comanda",
     `
-      <div class="alerta">CAMBIO EN COMANDA - NO PREPARAR ANULADO</div>
-      <div class="mesero-banner">MESERO: ${escaparHtml(meseroLimpio)}</div>
+      <div class="alerta">NO PREPARAR ANULADO</div>
+      <div class="mesero-banner">${escaparHtml(meseroLimpio)}</div>
       <div class="meta">
-        ${bloqueEntregaHtml(entregaLimpia, destinoLimpio)}
-        <div><strong>Hora:</strong> ${escaparHtml(horaEvento)}</div>
+        ${bloqueEntregaHtml(entregaLimpia, destinoLimpio, llevar)}
+        <div class="detalle"><b>Hora:</b> ${escaparHtml(horaEvento)}</div>
       </div>
       <div class="item">
         <div class="item-top">ANULAR: ${payload.itemQuitado.cantidad}x ${escaparHtml(nombreQuitado)}</div>
@@ -492,6 +595,7 @@ export async function imprimirReciboEnEstacion(payload: {
   destino: string;
   entregaA?: string | null;
   mesero: string;
+  cobradoPor?: string | null;
   metodo: "efectivo" | "qr" | "mixto";
   subtotal: number;
   propina: number;
@@ -503,10 +607,18 @@ export async function imprimirReciboEnEstacion(payload: {
   soloRemoto?: boolean;
 }): Promise<{ ok: boolean }> {
   const meseroLimpio = limpiarTextoImpresion(payload.mesero);
+  const cobradorLimpio = limpiarTextoImpresion(
+    payload.cobradoPor || payload.mesero,
+  );
   const destinoLimpio = limpiarTextoImpresion(payload.destino);
   const entregaLimpia = payload.entregaA
     ? limpiarTextoImpresion(payload.entregaA)
     : destinoLimpio;
+  const llevar = esPedidoParaLlevar(
+    payload.mesaId ?? null,
+    destinoLimpio,
+    entregaLimpia,
+  );
   const notaLimpia = payload.nota ? limpiarTextoImpresion(payload.nota) : "";
 
   if (payload.soloRemoto || !esEstacionImpresionLocalActiva()) {
@@ -517,6 +629,7 @@ export async function imprimirReciboEnEstacion(payload: {
       destino: destinoLimpio,
       entregaA: entregaLimpia,
       mesero: meseroLimpio,
+      cobradoPor: cobradorLimpio,
       metodo: payload.metodo,
       subtotal: Number(payload.subtotal || 0),
       propina: Number(payload.propina || 0),
@@ -533,7 +646,8 @@ export async function imprimirReciboEnEstacion(payload: {
       const nombreLimpio = limpiarTextoImpresion(it.nombre);
       return `
         <div class="item">
-          <div class="item-top">${it.cantidad}x ${escaparHtml(nombreLimpio)} — Bs ${Number(it.subtotal || 0).toFixed(2)}</div>
+          <div class="item-top">${it.cantidad}x ${escaparHtml(nombreLimpio)}</div>
+          <div class="sub">Bs ${Number(it.subtotal || 0).toFixed(2)}</div>
         </div>
       `;
     })
@@ -542,27 +656,26 @@ export async function imprimirReciboEnEstacion(payload: {
   imprimirHtmlTicket(
     "Recibo de Pedido",
     `
-      <h2>RECIBO DE PEDIDO</h2>
-      <div class="mesero-banner">MESERO: ${escaparHtml(meseroLimpio)}</div>
+      <h2>RECIBO</h2>
+      <div class="mesero-banner">COBRO: ${escaparHtml(cobradorLimpio)}</div>
       <div class="meta">
-        ${bloqueEntregaHtml(entregaLimpia, destinoLimpio)}
-        <div><strong>Pago:</strong> ${escaparHtml(payload.metodo.toUpperCase())}</div>
-        <div><strong>Hora:</strong> ${escaparHtml(formatearHoraBolivia(new Date()))}</div>
-        ${payload.pedidoId ? `<div><strong>Pedido:</strong> ${escaparHtml(payload.pedidoId.slice(0, 8))}</div>` : ""}
+        ${bloqueEntregaHtml(entregaLimpia, destinoLimpio, llevar)}
+        <div class="detalle"><b>Atendió:</b> ${escaparHtml(meseroLimpio)}</div>
+        <div class="detalle"><b>Pago:</b> ${escaparHtml(payload.metodo.toUpperCase())} · ${escaparHtml(formatearHoraBolivia(new Date()))}</div>
       </div>
       ${itemsHtml}
       <div class="totales">
-        <div>Subtotal: Bs ${Number(payload.subtotal || 0).toFixed(2)}</div>
-        <div>Propina: Bs ${Number(payload.propina || 0).toFixed(2)}</div>
+        <div class="detalle">Subtotal: Bs ${Number(payload.subtotal || 0).toFixed(2)}</div>
+        <div class="detalle">Propina: Bs ${Number(payload.propina || 0).toFixed(2)}</div>
         <div class="total-final">TOTAL: Bs ${Number(payload.total || 0).toFixed(2)}</div>
         ${
           payload.montoPagado != null
-            ? `<div>Pagado: Bs ${Number(payload.montoPagado).toFixed(2)}</div>`
+            ? `<div class="detalle">Pagado: Bs ${Number(payload.montoPagado).toFixed(2)}</div>`
             : ""
         }
         ${
           payload.cambio != null
-            ? `<div>Cambio: Bs ${Number(payload.cambio).toFixed(2)}</div>`
+            ? `<div class="detalle">Cambio: Bs ${Number(payload.cambio).toFixed(2)}</div>`
             : ""
         }
         ${notaLimpia ? `<div class="sub">Detalle: ${escaparHtml(notaLimpia)}</div>` : ""}
