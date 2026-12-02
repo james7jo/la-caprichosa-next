@@ -23,6 +23,7 @@ function CajaContenido({ children }: { children: ReactNode }) {
   const [rolUsuario, setRolUsuario] = useState<string | null>(null);
   const [cajaAbierta, setCajaAbierta] = useState<boolean | null>(null);
   const [saliendo, setSaliendo] = useState(false);
+  const [rutaCargando, setRutaCargando] = useState<string | null>(null);
   const [ahora, setAhora] = useState<Date | null>(null);
   const dockRef = useRef<HTMLDivElement>(null);
 
@@ -30,6 +31,10 @@ function CajaContenido({ children }: { children: ReactNode }) {
     if (href === "/caja") return pathname === "/caja";
     return pathname.startsWith(href);
   };
+
+  useEffect(() => {
+    setRutaCargando(null);
+  }, [pathname]);
 
   useEffect(() => {
     setAhora(new Date());
@@ -107,8 +112,10 @@ function CajaContenido({ children }: { children: ReactNode }) {
     if (saliendo) return;
     setSaliendo(true);
     try {
+      const supabase = createClient();
+      await supabase.auth.signOut().catch(() => null);
       await fetch("/api/auth/signout", { method: "POST" }).catch(() => null);
-      router.push("/login");
+      window.location.replace("/login");
       router.refresh();
     } finally {
       setSaliendo(false);
@@ -155,25 +162,38 @@ function CajaContenido({ children }: { children: ReactNode }) {
           </p>
           {navPrincipal.map((item) => {
             const active = isActive(item.href);
+            const cargandoEste = rutaCargando === item.href && !active;
             return (
               <Link
                 key={item.href}
                 href={item.href}
                 aria-current={active ? "page" : undefined}
-                className={`group relative flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
+                onClick={() => {
+                  if (!active) setRutaCargando(item.href);
+                }}
+                className={`group relative flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
                   active
                     ? "bg-gradient-to-r from-amber-400 to-orange-500 font-bold text-stone-950 shadow-lg shadow-orange-600/20"
-                    : "text-stone-300 hover:bg-white/5 hover:text-white"
+                    : cargandoEste
+                      ? "border border-amber-400/50 bg-amber-500/15 text-amber-200"
+                      : "text-stone-300 hover:bg-white/5 hover:text-white"
                 }`}
               >
-                <span
-                  className={`text-lg transition ${
-                    active ? "" : "group-hover:scale-110"
-                  }`}
-                >
-                  {item.icon}
+                <span className="flex items-center gap-3">
+                  <span
+                    className={`text-lg transition ${
+                      active ? "" : "group-hover:scale-110"
+                    }`}
+                  >
+                    {item.icon}
+                  </span>
+                  <span>{item.label}</span>
                 </span>
-                <span>{item.label}</span>
+                {cargandoEste && (
+                  <span className="text-[11px] font-extrabold text-amber-300">
+                    Abriendo...
+                  </span>
+                )}
               </Link>
             );
           })}
@@ -207,6 +227,9 @@ function CajaContenido({ children }: { children: ReactNode }) {
             <div className="flex min-w-0 items-center">
               <Link
                 href="/caja"
+                onClick={() => {
+                  if (pathname !== "/caja") setRutaCargando("/caja");
+                }}
                 className="flex min-w-0 items-center gap-3 md:hidden"
               >
                 <span className="relative shrink-0">
@@ -276,6 +299,12 @@ function CajaContenido({ children }: { children: ReactNode }) {
             aria-hidden
             className="h-[2px] w-full bg-gradient-to-r from-transparent via-orange-500/70 to-transparent"
           />
+
+          {rutaCargando && (
+            <div className="bg-amber-400 px-4 py-1 text-center text-[11px] font-black text-stone-950">
+              Cambiando de vista...
+            </div>
+          )}
         </header>
 
         <main className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8">
@@ -317,24 +346,32 @@ function CajaContenido({ children }: { children: ReactNode }) {
           >
             {navPrincipal.map((item) => {
               const active = isActive(item.href);
+              const cargandoEste = rutaCargando === item.href && !active;
               return (
                 <Link
                   key={item.href}
                   href={item.href}
                   aria-current={active ? "page" : undefined}
+                  onClick={() => {
+                    if (!active) setRutaCargando(item.href);
+                  }}
                   className={`flex shrink-0 snap-center flex-col items-center justify-center gap-0.5 rounded-2xl px-3 py-1.5 transition active:scale-95 ${
                     active
                       ? "bg-gradient-to-r from-amber-400 to-orange-500 text-stone-950 shadow-lg shadow-orange-600/30"
-                      : "text-stone-200 hover:bg-white/5 hover:text-white"
+                      : cargandoEste
+                        ? "border border-amber-400/60 bg-amber-400/20 text-amber-200 animate-pulse"
+                        : "text-stone-200 hover:bg-white/5 hover:text-white"
                   }`}
                 >
                   <span className="text-base leading-none">{item.icon}</span>
                   <span
                     className={`whitespace-nowrap text-[11px] leading-tight ${
-                      active ? "font-extrabold text-stone-950" : "font-semibold"
+                      active || cargandoEste
+                        ? "font-extrabold"
+                        : "font-semibold"
                     }`}
                   >
-                    {item.label}
+                    {cargandoEste ? "Abriendo..." : item.label}
                   </span>
                 </Link>
               );
