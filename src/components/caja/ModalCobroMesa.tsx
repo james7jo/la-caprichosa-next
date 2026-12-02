@@ -4,6 +4,10 @@ import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { cobrarCuentaEnCaja } from "@/actions/caja.actions";
+import {
+  esEstacionImpresionLocalActiva,
+  imprimirReciboEnEstacion,
+} from "@/lib/print/comanda-cocina";
 
 export type MesaCobroItem = {
   id: string;
@@ -122,8 +126,6 @@ export function ModalCobroMesa({
     pedido.mesero_id || mesaCabeza.mesero_actual_id || null;
   const cobradorSeleccionadoId = cobradorIdInput || usuarioActualId || "";
 
-  // Solo se exige contraseña si quien va a cobrar NO es la misma persona
-  // que está logueada y que atendió la mesa (o si cambia a otra credencial).
   const esMismoUsuarioQueAtendio = Boolean(
     usuarioActualId &&
     cobradorSeleccionadoId === usuarioActualId &&
@@ -148,41 +150,6 @@ export function ModalCobroMesa({
       Number((totalConPropina - mixtoEfectivoNum).toFixed(2)),
     );
     setMixtoQrInput(restante > 0 ? restante.toFixed(2) : "");
-  }
-
-  function dispararReciboPdfEnSegundoPlano(datosRecibo: {
-    pedidoId: string;
-    mesa: string;
-    mesero: string;
-    metodo: MetodoCobroMesa;
-    subtotal: number;
-    propina: number;
-    total: number;
-    montoPagado: number | null;
-    cambio: number | null;
-    nota: string | null;
-    items: {
-      nombre: string;
-      cantidad: number;
-      subtotal: number;
-      notas?: string | null;
-    }[];
-  }) {
-    void fetch("/api/imprimir/cuenta", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(datosRecibo),
-    })
-      .then(async (resp) => {
-        if (!resp.ok) return;
-        const contentType = resp.headers.get("content-type") || "";
-        if (contentType.includes("application/pdf")) {
-          const blob = await resp.blob();
-          const url = URL.createObjectURL(blob);
-          window.open(url, "_blank", "noopener,noreferrer");
-        }
-      })
-      .catch(() => null);
   }
 
   function handleConfirmar(e: React.FormEvent) {
@@ -217,10 +184,14 @@ export function ModalCobroMesa({
     }
 
     const perfilCob = perfiles.find((p) => p.id === cobradorSeleccionadoId);
+    const nombreCobradorReal =
+      perfilCob?.nombre || nombrePerfil(cobradorSeleccionadoId);
+    const nombreMeseroAtendio = nombrePerfil(meseroOriginalId);
+
     const notaCombinada = [
       notaCobroInput.trim() || null,
       esRelevo
-        ? `[RELEVO] Atendió: ${nombrePerfil(meseroOriginalId)} · Cobró: ${perfilCob?.nombre || "Personal"}${
+        ? `[RELEVO] Atendió: ${nombreMeseroAtendio} · Cobró: ${nombreCobradorReal}${
             motivoRelevoInput.trim()
               ? ` · Motivo: ${motivoRelevoInput.trim()}`
               : ""
@@ -285,29 +256,44 @@ export function ModalCobroMesa({
           .eq("id", pedido.id);
       }
 
-      dispararReciboPdfEnSegundoPlano({
+      void imprimirReciboEnEstacion({
         pedidoId: pedido.id,
-        mesa: nomMesa(mesaCabeza),
-        mesero: nombrePerfil(meseroOriginalId),
+        mesaId: mesaCabeza.id,
+        destino: nomMesa(mesaCabeza),
+        entregaA: `Cobrado en: ${nomMesa(mesaCabeza)}`,
+        mesero: nombreMeseroAtendio,
+        cobradoPor: nombreCobradorReal,
         metodo: metodoPago,
         subtotal,
         propina: propinaNum,
         total: totalConPropina,
-        montoPagado: metodoPago === "efectivo" ? montoPagadoNum : null,
-        cambio: metodoPago === "efectivo" ? cambioEfectivo : null,
+        montoPagado:
+          metodoPago === "efectivo" && montoPagadoInput.trim() !== ""
+            ? montoPagadoNum
+            : metodoPago === "mixto"
+              ? sumaMixtaNum
+              : null,
+        cambio:
+          metodoPago === "efectivo" &&
+          montoPagadoInput.trim() !== "" &&
+          cambioEfectivo !== null &&
+          cambioEfectivo >= 0
+            ? cambioEfectivo
+            : null,
         nota: notaCombinada || null,
         items: pedido.items.map((it) => ({
           nombre: it.nombre_item,
           cantidad: it.cantidad,
-          subtotal: it.subtotal,
+          subtotal: Number(it.subtotal || 0),
           notas: it.notas_item,
         })),
-      });
+        soloRemoto: !esEstacionImpresionLocalActiva(),
+      }).catch(() => null);
 
       onCobroExitoso();
       onNotificar({
         tipo: "ok",
-        texto: `Cobro registrado en ${nomMesa(mesaCabeza)}. Mesa pasada a sucia.`,
+        texto: `Cobro registrado en ${nomMesa(mesaCabeza)} por ${nombreCobradorReal}. Mesa pasada a sucia.`,
       });
       await onCobroExitoso();
       router.refresh();
