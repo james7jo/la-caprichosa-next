@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import {
   CANAL_IMPRESION_COCINA,
-  CLAVE_ESTACION_IMPRESION,
   enviarCambioOAnulacionCocina,
   enviarComandaCocina,
   EVENTO_TICKET_COCINA,
@@ -85,34 +84,12 @@ function claveVentanaEnvio(iso?: string | null): string {
 }
 
 export default function EstacionImpresionPage() {
-  const [activa, setActiva] = useState(false);
   const [comandasDia, setComandasDia] = useState<ComandaDia[]>([]);
   const [cargando, setCargando] = useState(true);
   const [imprimiendoId, setImprimiendoId] = useState<string | null>(null);
   const procesadosRef = useRef<Set<string>>(new Set());
 
   const supabase = useMemo(() => createClient(), []);
-
-  useEffect(() => {
-    try {
-      const guardado = window.localStorage.getItem(CLAVE_ESTACION_IMPRESION);
-      if (guardado === "1") setActiva(true);
-    } catch {
-      /* sin almacenamiento */
-    }
-  }, []);
-
-  function alternarEstacion() {
-    setActiva((prev) => {
-      const sig = !prev;
-      try {
-        window.localStorage.setItem(CLAVE_ESTACION_IMPRESION, sig ? "1" : "0");
-      } catch {
-        /* sin almacenamiento */
-      }
-      return sig;
-    });
-  }
 
   const cargarComandasHoyDesdeBD = useCallback(async () => {
     setCargando(true);
@@ -485,7 +462,6 @@ export default function EstacionImpresionPage() {
         );
 
         let nuevaEntrada: ComandaDia | null = null;
-        let esReciboConRelevo = false;
 
         if (evento.tipo === "NUEVA_COMANDA") {
           nuevaEntrada = {
@@ -520,9 +496,6 @@ export default function EstacionImpresionPage() {
         } else if (evento.tipo === "RECIBO_COBRO") {
           const meseroNom = evento.mesero || "Personal";
           const cobradorNom = evento.cobradoPor || meseroNom;
-          esReciboConRelevo =
-            Boolean(evento.cobradoPor) &&
-            cobradorNom.trim().toLowerCase() !== meseroNom.trim().toLowerCase();
 
           nuevaEntrada = {
             id: `rt-rec-${ahoraMs}-${Math.random().toString(36).slice(2, 7)}`,
@@ -557,11 +530,6 @@ export default function EstacionImpresionPage() {
           ),
         );
 
-        // Solo omitimos auto-impresión cuando es un cobro con relevo; los demás imprimen automático
-        if (activa && !esReciboConRelevo) {
-          await ejecutarImpresionComanda(nuevaEntrada);
-        }
-
         if (evento.tipo !== "RECIBO_COBRO") {
           await cargarComandasHoyDesdeBD();
         }
@@ -592,40 +560,28 @@ export default function EstacionImpresionPage() {
     return () => {
       void supabase.removeChannel(canal);
     };
-  }, [supabase, activa, ejecutarImpresionComanda, cargarComandasHoyDesdeBD]);
+  }, [supabase, cargarComandasHoyDesdeBD]);
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-white/10 bg-stone-900/90 p-5">
         <div className="flex items-center gap-3.5">
-          <span
-            className={`h-3.5 w-3.5 rounded-full ${
-              activa ? "bg-emerald-400" : "bg-stone-500"
-            }`}
-          />
+          <span className="h-3.5 w-3.5 rounded-full bg-emerald-400" />
           <div>
             <h1 className="text-lg font-black text-white">
               Estación de impresión en tiempo real
             </h1>
             <p className="text-xs text-stone-400">
-              {activa
-                ? "Activa en este equipo: imprime automáticamente al llegar comandas, recibos normales o anulaciones de hoy (los cobros con relevo quedan listos para reimprimir)."
-                : "Apagada: muestra todas las comandas y recibos de hoy en tiempo real y puedes imprimir cualquiera con su botón."}
+              Recepción en vivo en caja: todas las comandas, anulaciones y
+              recibos de hoy aparecen aquí ordenados para imprimir manualmente
+              desde cada tarjeta.
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={alternarEstacion}
-          className={`rounded-2xl px-5 py-3 text-xs font-black transition active:scale-95 ${
-            activa
-              ? "bg-emerald-400 text-stone-950 shadow-lg shadow-emerald-500/20"
-              : "border border-white/15 bg-stone-950 text-white hover:border-amber-400/50"
-          }`}
-        >
-          {activa ? "🖨️ Estación activa aquí" : "Activar impresión aquí"}
-        </button>
+        <span className="rounded-2xl border border-emerald-400/30 bg-emerald-400/10 px-4 py-2 text-xs font-black text-emerald-300">
+          🖨️ Impresión manual por ticket
+        </span>
       </div>
 
       <div className="rounded-3xl border border-white/10 bg-stone-900/70 p-5">
