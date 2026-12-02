@@ -1,13 +1,52 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import { loginConUsuario } from "@/actions/auth.actions";
+import { createClient } from "@/lib/supabase/client";
 import { UtensilsCrossed, Lock, User } from "lucide-react";
 import { toast } from "sonner";
 
+function getRutaPorRolCliente(rol?: string | null) {
+  if (rol === "admin") return "/admin";
+  if (rol === "cajera") return "/caja";
+  return "/meseros";
+}
+
 export default function LoginPage() {
+  const router = useRouter();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+
+  useEffect(() => {
+    let activo = true;
+
+    async function revisarSesionActiva() {
+      const supabase = createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      if (!user || !activo) return;
+
+      const { data: profile } = await supabase
+        .from("profiles")
+        .select("rol, activo")
+        .eq("id", user.id)
+        .maybeSingle();
+
+      if (!activo) return;
+
+      if (profile?.activo) {
+        router.replace(getRutaPorRolCliente(profile.rol));
+      }
+    }
+
+    void revisarSesionActiva();
+    return () => {
+      activo = false;
+    };
+  }, [router]);
 
   function handleSubmit(formData: FormData) {
     setErrorMsg(null);
