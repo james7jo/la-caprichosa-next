@@ -30,7 +30,6 @@ function refrescarOperacion() {
   revalidatePath("/meseros/mi-rendicion");
   revalidatePath("/caja");
   revalidatePath("/caja/ventas");
-  revalidatePath("/caja/llevar");
   revalidatePath("/admin");
 }
 
@@ -682,6 +681,182 @@ export async function separarMesas(mesaPrincipalId: string) {
   return { success: true };
 }
 
+export async function cambiarMesaPedido(
+  pedidoId: string,
+  nuevaMesaId: string,
+  motivo?: string | null,
+) {
+  const auth = await obtenerUsuarioActual();
+  if ("error" in auth) return { error: auth.error };
+
+  const { data: pedido, error: pedErr } = await auth.supabase
+    .from("pedidos")
+    .select("id, mesa_id, mesero_id, estado, notas")
+    .eq("id", pedidoId)
+    .single();
+
+  if (pedErr || !pedido) {
+    return { error: "Pedido no encontrado." };
+  }
+
+  if (["pagado", "cancelado", "entregado"].includes(String(pedido.estado))) {
+    return { error: "No puedes cambiar de mesa un pedido ya cerrado." };
+  }
+
+  const perm = await verificarPermisoPedidoAjeno(
+    auth.supabase,
+    pedido.id,
+    auth.userId,
+    auth.nombre,
+    auth.rol,
+  );
+  if (!perm.ok) return { error: perm.error };
+
+  const mesaOrigenId = pedido.mesa_id ?? null;
+  if (!mesaOrigenId) {
+    return { error: "Este pedido no está asignado a una mesa de salón." };
+  }
+
+  if (mesaOrigenId === nuevaMesaId) {
+    return { error: "El pedido ya se encuentra en esa misma mesa." };
+  }
+
+  const { data: mesaDestino, error: destErr } = await auth.supabase
+    .from("mesas")
+    .select("id, numero, nombre, zona, estado, habilitada, unida_con_id")
+    .eq("id", nuevaMesaId)
+    .single();
+
+  if (destErr || !mesaDestino) {
+    return { error: "La mesa destino no existe." };
+  }
+
+  if (!mesaDestino.habilitada) {
+    return { error: "La mesa destino no está habilitada." };
+  }
+
+  if (mesaDestino.estado === "sucia") {
+    return {
+      error:
+        "La mesa destino está marcada como sucia; debe limpiarse antes de ocuparla.",
+    };
+  }
+
+  const cabezaDestinoId = mesaDestino.unida_con_id || mesaDestino.id;
+
+  const { data: pedidoEnDestino } = await auth.supabase
+    .from("pedidos")
+    .select("id")
+    .eq("mesa_id", cabezaDestinoId)
+    .in("estado", ["abierto", "en_cocina", "por_cobrar"])
+    .neq("id", pedido.id)
+    .limit(1)
+    .maybeSingle();
+
+  if (pedidoEnDestino) {
+    return {
+      error:
+        "La mesa destino ya tiene un pedido activo; elige otra mesa disponible.",
+    };
+  }
+
+  const { data: mesasInvolucradas } = await auth.supabase
+    .from("mesas")
+    .select("id, numero, nombre")
+    .in("id", [mesaOrigenId, cabezaDestinoId]);
+
+  const origenInfo = mesasInvolucradas?.find((m) => m.id === mesaOrigenId);
+  const destinoInfo = mesasInvolucradas?.find((m) => m.id === cabezaDestinoId);
+
+  const etiquetaOrigen =
+    origenInfo?.nombre ||
+    (origenInfo?.numero ? `Mesa ${origenInfo.numero}` : "Mesa anterior");
+  const etiquetaDestino =
+    destinoInfo?.nombre ||
+    mesaDestino.nombre ||
+    `Mesa ${mesaDestino.numero}`;
+
+  const ahoraIso = new Date().toISOString();
+  const meseroAsignado = pedido.mesero_id || auth.userId;
+  const motivoLimpio = String(motivo || "").trim();
+
+  const marcaCambio = `[CAMBIO DE MESA] ${etiquetaOrigen} → ${etiquetaDestino} · Por: ${auth.nombre}${
+    motivoLimpio ? ` · Motivo: ${motivoLimpio}` : ""
+  }`;
+  const notasActualizadas = [pedido.notas?.trim(), marcaCambio]
+    .filter(Boolean)
+    .join(" | ");
+
+  const { error: updPed } = await auth.supabase
+    .from("pedidos")
+    .update({
+      mesa_id: cabezaDestinoId,
+      notas: notasActualizadas,
+      updated_at: ahoraIso,
+    })
+    .eq("id", pedido.id);
+
+  if (updPed) return { error: updPed.message };
+
+  await auth.supabase
+    .from("mesas")
+    .update({
+      estado: "ocupada",
+      mesero_actual_id: meseroAsignado,
+      updated_at: ahoraIso,
+    })
+    .eq("unida_con_id", cabezaDestinoId);
+
+  const { error: updDest } = await auth.supabase
+    .from("mesas")
+    .update({
+      estado: "ocupada",
+      mesero_actual_id: meseroAsignado,
+      updated_at: ahoraIso,
+    })
+    .eq("id", cabezaDestinoId);
+
+  if (updDest) return { error: updDest.message };
+
+  const { data: otroPedidoEnOrigen } = await auth.supabase
+    .from("pedidos")
+    .select("id")
+    .eq("mesa_id", mesaOrigenId)
+    .in("estado", ["abierto", "en_cocina", "por_cobrar"])
+    .limit(1)
+    .maybeSingle();
+
+  if (!otroPedidoEnOrigen) {
+    await auth.supabase
+      .from("mesas")
+      .update({
+        estado: "disponible",
+        mesero_actual_id: null,
+        unida_con_id: null,
+        updated_at: ahoraIso,
+      })
+      .eq("unida_con_id", mesaOrigenId);
+
+    await auth.supabase
+      .from("mesas")
+      .update({
+        estado: "disponible",
+        mesero_actual_id: null,
+        unida_con_id: null,
+        updated_at: ahoraIso,
+      })
+      .eq("id", mesaOrigenId);
+  }
+
+  refrescarOperacion();
+  return {
+    success: true,
+    nuevaMesaId: cabezaDestinoId,
+    etiquetaOrigen,
+    etiquetaDestino,
+  };
+}
+
 export async function agregarItemAPedido(input: AgregarItemPedidoInput) {
   const auth = await obtenerUsuarioActual();
   if ("error" in auth) return { error: auth.error };
@@ -1101,13 +1276,15 @@ export async function cobrarPedido(
 
   if (updPedErr) return { error: updPedErr.message };
 
+  const ahoraIso = new Date().toISOString();
+
   if (pedido.mesa_id) {
     await auth.supabase
       .from("mesas")
       .update({
         unida_con_id: null,
         estado: "sucia",
-        updated_at: new Date().toISOString(),
+        updated_at: ahoraIso,
       })
       .eq("unida_con_id", pedido.mesa_id);
 
@@ -1115,7 +1292,7 @@ export async function cobrarPedido(
       .from("mesas")
       .update({
         estado: "sucia",
-        updated_at: new Date().toISOString(),
+        updated_at: ahoraIso,
       })
       .eq("id", pedido.mesa_id);
   }

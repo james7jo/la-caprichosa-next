@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   agregarItemAPedido,
+  cambiarMesaPedido,
   eliminarItemPedido,
   marcarMesaOcupadaPorComanda,
   separarMesas,
@@ -333,6 +334,8 @@ export function ModalMenuComanda({
   const [pedidoLlevarId, setPedidoLlevarId] = useState<string | null>(null);
   const [verPedido, setVerPedido] = useState(false);
   const [mesaParaUnirId, setMesaParaUnirId] = useState("");
+  const [nuevaMesaDestinoId, setNuevaMesaDestinoId] = useState("");
+  const [motivoCambioMesa, setMotivoCambioMesa] = useState("");
   const [confirmarSalida, setConfirmarSalida] = useState(false);
 
   // Borradores: lo que el mesero va tocando. Vive solo en el teléfono hasta
@@ -362,10 +365,26 @@ export function ModalMenuComanda({
     ? todasLasMesas.filter((m) => m.unida_con_id === mesaCabeza.id)
     : [];
 
+  const idsDelGrupoActual = useMemo(() => {
+    const setIds = new Set<string>();
+    if (mesaCabeza) setIds.add(mesaCabeza.id);
+    for (const m of mesasUnidasACabeza) setIds.add(m.id);
+    return setIds;
+  }, [mesaCabeza, mesasUnidasACabeza]);
+
   const mesasDisponiblesParaUnir = todasLasMesas.filter(
     (m) =>
       mesaCabeza &&
       m.id !== mesaCabeza.id &&
+      m.habilitada &&
+      m.estado === "disponible" &&
+      !m.unida_con_id,
+  );
+
+  const mesasDisponiblesParaCambiar = todasLasMesas.filter(
+    (m) =>
+      mesaCabeza &&
+      !idsDelGrupoActual.has(m.id) &&
       m.habilitada &&
       m.estado === "disponible" &&
       !m.unida_con_id,
@@ -556,6 +575,8 @@ export function ModalMenuComanda({
     setUltimoEnvioHora(null);
     setPedidoLlevarId(null);
     setMesaParaUnirId("");
+    setNuevaMesaDestinoId("");
+    setMotivoCambioMesa("");
     setBusqueda("");
     setCatFiltro("Todas");
     setVerPedido(false);
@@ -830,6 +851,58 @@ export function ModalMenuComanda({
     }
   }
 
+  async function cambiarMesa() {
+    if (!mesaCabeza || !nuevaMesaDestinoId || trabajando) return;
+    if (!pedidoActual) {
+      notificar(
+        "alerta",
+        "La mesa aún no tiene un pedido abierto para cambiar de mesa.",
+      );
+      return;
+    }
+
+    setTrabajando(true);
+    try {
+      const res = await cambiarMesaPedido(
+        pedidoActual.id,
+        nuevaMesaDestinoId,
+        motivoCambioMesa.trim() || null,
+      );
+      if (res?.error) {
+        notificar("error", res.error);
+        return;
+      }
+
+      const claveOrigen = mesaCabeza.id;
+      if (borradores[claveOrigen]) {
+        setBorradores((prev) => {
+          const sig = { ...prev };
+          const movido = sig[claveOrigen];
+          delete sig[claveOrigen];
+          if (movido && Object.keys(movido).length > 0) {
+            sig[nuevaMesaDestinoId] = {
+              ...(sig[nuevaMesaDestinoId] ?? {}),
+              ...movido,
+            };
+          }
+          return sig;
+        });
+      }
+
+      setNuevaMesaDestinoId("");
+      setMotivoCambioMesa("");
+      notificar(
+        "ok",
+        `Pedido movido de ${res?.etiquetaOrigen || "mesa anterior"} a ${res?.etiquetaDestino || "nueva mesa"}.`,
+      );
+      await onActualizadoRef.current?.();
+      router.refresh();
+      onCerrar();
+    } finally {
+      setTrabajando(false);
+    }
+  }
+
   async function unir() {
     if (!mesaCabeza || !mesaParaUnirId || trabajando) return;
     setTrabajando(true);
@@ -934,47 +1007,93 @@ export function ModalMenuComanda({
       </div>
 
       {!esLlevar && mesaCabeza && (
-        <details className="border-b border-white/[0.07] px-3 py-2 text-xs">
-          <summary className="cursor-pointer select-none font-bold text-stone-300">
-            🔗 Mesas del grupo ({1 + mesasUnidasACabeza.length})
-          </summary>
-          <div className="mt-2 space-y-2">
-            {mesasUnidasACabeza.length > 0 && (
-              <button
-                type="button"
-                disabled={trabajando}
-                onClick={separar}
-                className="w-full rounded-lg bg-amber-400/20 px-2 py-2 text-[11px] font-bold text-amber-200 disabled:opacity-50"
-              >
-                Separar mesas
-              </button>
-            )}
-            {mesasDisponiblesParaUnir.length > 0 && (
-              <div className="flex gap-1.5">
-                <select
-                  value={mesaParaUnirId}
-                  onChange={(e) => setMesaParaUnirId(e.target.value)}
-                  className="min-w-0 flex-1 rounded-lg border border-white/10 bg-stone-900 px-2 py-2 text-xs text-white"
-                >
-                  <option value="">+ Sumar mesa libre…</option>
-                  {mesasDisponiblesParaUnir.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.nombre || `Mesa ${m.numero}`} ({m.zona})
-                    </option>
-                  ))}
-                </select>
+        <div className="space-y-2 border-b border-white/[0.07] px-3 py-2 text-xs">
+          {pedidoActual && (
+            <details className="rounded-xl border border-white/10 bg-stone-950/60 px-2.5 py-1.5">
+              <summary className="cursor-pointer select-none font-bold text-amber-200">
+                🔄 Cambiar de mesa
+              </summary>
+              <div className="mt-2 space-y-1.5 pb-1">
+                {mesasDisponiblesParaCambiar.length === 0 ? (
+                  <p className="text-[11px] text-stone-400">
+                    No hay otras mesas libres habilitadas ahora.
+                  </p>
+                ) : (
+                  <>
+                    <select
+                      value={nuevaMesaDestinoId}
+                      onChange={(e) => setNuevaMesaDestinoId(e.target.value)}
+                      className="w-full rounded-lg border border-white/10 bg-stone-900 px-2 py-2 text-xs text-white"
+                    >
+                      <option value="">Elegir mesa libre destino…</option>
+                      {mesasDisponiblesParaCambiar.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.nombre || `Mesa ${m.numero}`} ({m.zona})
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      value={motivoCambioMesa}
+                      onChange={(e) => setMotivoCambioMesa(e.target.value)}
+                      placeholder="Motivo (opcional, ej. junto a ventana)"
+                      className="w-full rounded-lg border border-white/10 bg-stone-900 px-2.5 py-1.5 text-xs text-white placeholder:text-stone-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={trabajando || !nuevaMesaDestinoId}
+                      onClick={cambiarMesa}
+                      className="w-full rounded-lg bg-amber-400 px-3 py-2 text-xs font-black text-stone-950 disabled:opacity-40"
+                    >
+                      {trabajando ? "Moviendo…" : "Confirmar cambio de mesa"}
+                    </button>
+                  </>
+                )}
+              </div>
+            </details>
+          )}
+
+          <details className="rounded-xl border border-white/10 bg-stone-950/60 px-2.5 py-1.5">
+            <summary className="cursor-pointer select-none font-bold text-stone-300">
+              🔗 Mesas del grupo ({1 + mesasUnidasACabeza.length})
+            </summary>
+            <div className="mt-2 space-y-2 pb-1">
+              {mesasUnidasACabeza.length > 0 && (
                 <button
                   type="button"
-                  disabled={trabajando || !mesaParaUnirId}
-                  onClick={unir}
-                  className="shrink-0 rounded-lg bg-amber-400 px-3 text-xs font-black text-stone-950 disabled:opacity-40"
+                  disabled={trabajando}
+                  onClick={separar}
+                  className="w-full rounded-lg bg-amber-400/20 px-2 py-2 text-[11px] font-bold text-amber-200 disabled:opacity-50"
                 >
-                  Unir
+                  Separar mesas
                 </button>
-              </div>
-            )}
-          </div>
-        </details>
+              )}
+              {mesasDisponiblesParaUnir.length > 0 && (
+                <div className="flex gap-1.5">
+                  <select
+                    value={mesaParaUnirId}
+                    onChange={(e) => setMesaParaUnirId(e.target.value)}
+                    className="min-w-0 flex-1 rounded-lg border border-white/10 bg-stone-900 px-2 py-2 text-xs text-white"
+                  >
+                    <option value="">+ Sumar mesa libre…</option>
+                    {mesasDisponiblesParaUnir.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.nombre || `Mesa ${m.numero}`} ({m.zona})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={trabajando || !mesaParaUnirId}
+                    onClick={unir}
+                    className="shrink-0 rounded-lg bg-amber-400 px-3 text-xs font-black text-stone-950 disabled:opacity-40"
+                  >
+                    Unir
+                  </button>
+                </div>
+              )}
+            </div>
+          </details>
+        </div>
       )}
 
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
@@ -1339,7 +1458,7 @@ export function ModalMenuComanda({
                   onClick={descartarYSalir}
                   className="h-11 rounded-2xl border border-rose-400/40 bg-rose-500/10 text-sm font-bold text-rose-200 active:scale-[0.98]"
                 >
-                  Descartar y salir
+                  Descartar y salir...
                 </button>
               </div>
             </div>

@@ -52,11 +52,16 @@ export type PerfilCobrador = {
 
 export type MetodoCobroMesa = "efectivo" | "qr" | "mixto";
 
+<<<<<<< HEAD
 const QR_COBRO_URL = "/qr-cobro.png";
+=======
+const QR_IMAGEN_SRC = "/qr-cobro.png";
+>>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
 
 const nomMesa = (m: Pick<MesaCobroItem, "nombre" | "numero">) =>
   m.nombre || `Mesa ${m.numero}`;
 
+<<<<<<< HEAD
 function TarjetaQrCobro({
   montoBs,
   titulo,
@@ -73,10 +78,27 @@ function TarjetaQrCobro({
           {titulo}
         </span>
         <span className="shrink-0 font-black tabular-nums text-emerald-300">
+=======
+function VisorQrCobro({
+  montoBs,
+  compacto = false,
+}: {
+  montoBs: number;
+  compacto?: boolean;
+}) {
+  const [sinImagen, setSinImagen] = useState(false);
+
+  return (
+    <div className="space-y-2 rounded-2xl border border-sky-400/35 bg-stone-950 p-3.5 text-center">
+      <div className="flex items-center justify-between text-xs">
+        <span className="font-bold text-sky-300">QR para escanear</span>
+        <span className="font-black tabular-nums text-emerald-300">
+>>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
           Bs {montoBs.toFixed(2)}
         </span>
       </div>
 
+<<<<<<< HEAD
       {errorImagen ? (
         <div className="grid h-40 w-40 max-w-full place-items-center rounded-2xl border border-dashed border-white/15 bg-stone-950 p-3 text-[11px] text-stone-400 sm:h-48 sm:w-48">
           No se encontró{" "}
@@ -98,6 +120,30 @@ function TarjetaQrCobro({
         <strong className="tabular-nums text-white">
           Bs {montoBs.toFixed(2)}
         </strong>
+=======
+      <div
+        className={`mx-auto flex items-center justify-center overflow-hidden rounded-2xl border border-white/10 bg-white p-2 ${
+          compacto ? "h-40 w-40" : "h-52 w-52"
+        }`}
+      >
+        {sinImagen ? (
+          <p className="px-2 text-[11px] font-bold text-stone-800">
+            Falta public/qr-cobro.png
+          </p>
+        ) : (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={QR_IMAGEN_SRC}
+            alt={`Código QR por Bs ${montoBs.toFixed(2)}`}
+            onError={() => setSinImagen(true)}
+            className="h-full w-full object-contain"
+          />
+        )}
+      </div>
+
+      <p className="text-[11px] text-stone-400">
+        Muestra este QR en pantalla y confirma cuando el pago figure abonado.
+>>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
       </p>
     </div>
   );
@@ -168,6 +214,7 @@ export function ModalCobroMesa({
 
   const meseroOriginalId =
     pedido.mesero_id || mesaCabeza.mesero_actual_id || null;
+<<<<<<< HEAD
   const cobradorLogueadoId = usuarioActualId || "";
   const perfilCobradorLogueado =
     perfiles.find((p) => p.id === cobradorLogueadoId) ?? null;
@@ -178,6 +225,21 @@ export function ModalCobroMesa({
     meseroOriginalId &&
     cobradorLogueadoId &&
     String(meseroOriginalId) !== String(cobradorLogueadoId),
+=======
+  const cobradorSeleccionadoId = cobradorIdInput || usuarioActualId || "";
+
+  const esMismoUsuarioQueAtendio = Boolean(
+    usuarioActualId &&
+      cobradorSeleccionadoId === usuarioActualId &&
+      (!meseroOriginalId || String(meseroOriginalId) === String(usuarioActualId)),
+  );
+  const requierePassword = !esMismoUsuarioQueAtendio;
+
+  const esRelevo = Boolean(
+    meseroOriginalId &&
+      cobradorSeleccionadoId &&
+      String(meseroOriginalId) !== String(cobradorSeleccionadoId),
+>>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
   );
 
   const nombrePerfil = (id?: string | null) =>
@@ -223,6 +285,12 @@ export function ModalCobroMesa({
       return;
     }
 
+<<<<<<< HEAD
+=======
+    const idCobradorFinal = cobradorIdInput || usuarioActualId || "";
+    const perfilCob = perfiles.find((p) => p.id === idCobradorFinal);
+    const nombreCobradorReal = perfilCob?.nombre || nombrePerfil(idCobradorFinal);
+>>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
     const nombreMeseroAtendio = nombrePerfil(meseroOriginalId);
 
     const efLimpio = Number(mixtoEfectivoNum.toFixed(2));
@@ -400,9 +468,13 @@ export function ModalCobroMesa({
           ))}
         </div>
 
+<<<<<<< HEAD
         {metodoPago === "qr" && (
           <TarjetaQrCobro montoBs={totalConPropina} titulo="Cobro por QR" />
         )}
+=======
+        {metodoPago === "qr" && <VisorQrCobro montoBs={totalConPropina} />}
+>>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
 
         {metodoPago === "efectivo" && (
           <div className="space-y-1.5">
@@ -504,6 +576,8 @@ export function ModalCobroMesa({
                     : `Excede Bs ${Math.abs(diferenciaMixto).toFixed(2)}`}
               </span>
             </div>
+
+            {mixtoQrNum > 0 && <VisorQrCobro montoBs={mixtoQrNum} compacto />}
           </div>
         )}
 

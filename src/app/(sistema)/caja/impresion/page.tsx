@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import {
   CANAL_IMPRESION_COCINA,
-  CLAVE_ESTACION_IMPRESION,
   enviarCambioOAnulacionCocina,
   enviarComandaCocina,
   EVENTO_TICKET_COCINA,
@@ -47,6 +46,8 @@ type ComandaDia = {
   };
 };
 
+const VENTANA_AGRUPACION_MS = 30_000;
+
 function obtenerClaveDiaBolivia(date: Date = new Date()): string {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/La_Paz",
@@ -78,6 +79,7 @@ function detectarSiEsLlevar(
   return t.includes("llevar") || /\bll-\d+\b/i.test(textoDestino);
 }
 
+<<<<<<< HEAD
 function detectarSiEsReserva(
   textoDestino: string,
   notas?: string | null,
@@ -98,37 +100,73 @@ function claveVentanaEnvio(iso?: string | null): string {
   const ms = new Date(iso).getTime();
   if (!Number.isFinite(ms)) return "sin-hora";
   return String(Math.floor(ms / 20_000));
+=======
+function fusionarComandasMismaTanda(lista: ComandaDia[]): ComandaDia[] {
+  const ordenadas = [...lista].sort((a, b) => a.createdAtMs - b.createdAtMs);
+  const resultado: ComandaDia[] = [];
+
+  for (const actual of ordenadas) {
+    if (actual.tipo !== "NUEVA_COMANDA") {
+      resultado.push(actual);
+      continue;
+    }
+
+    const idxExistente = resultado.findIndex((prev) => {
+      if (prev.tipo !== "NUEVA_COMANDA") return false;
+      const mismoPedido =
+        Boolean(prev.pedidoId && actual.pedidoId) &&
+        prev.pedidoId === actual.pedidoId;
+      const mismoDestinoYMesero =
+        prev.destino.trim().toLowerCase() ===
+          actual.destino.trim().toLowerCase() &&
+        prev.mesero.trim().toLowerCase() === actual.mesero.trim().toLowerCase();
+
+      if (!mismoPedido && !mismoDestinoYMesero) return false;
+      return (
+        Math.abs(actual.createdAtMs - prev.createdAtMs) <= VENTANA_AGRUPACION_MS
+      );
+    });
+
+    if (idxExistente === -1) {
+      resultado.push({ ...actual, items: [...actual.items] });
+    } else {
+      const base = resultado[idxExistente];
+      const itemsCombinados = [...base.items];
+
+      for (const itNuevo of actual.items) {
+        const yaEsta = itemsCombinados.some(
+          (itBase) =>
+            itBase.id === itNuevo.id ||
+            (itBase.nombre === itNuevo.nombre &&
+              itBase.horaPedido === itNuevo.horaPedido &&
+              (itBase.notas || "") === (itNuevo.notas || "")),
+        );
+        if (!yaEsta) {
+          itemsCombinados.push(itNuevo);
+        }
+      }
+
+      const maxMs = Math.max(base.createdAtMs, actual.createdAtMs);
+      resultado[idxExistente] = {
+        ...base,
+        createdAtMs: maxMs,
+        horaEnvio: formatearHoraBolivia(new Date(maxMs)),
+        items: itemsCombinados,
+      };
+    }
+  }
+
+  return resultado.sort((a, b) => b.createdAtMs - a.createdAtMs);
+>>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
 }
 
 export default function EstacionImpresionPage() {
-  const [activa, setActiva] = useState(false);
   const [comandasDia, setComandasDia] = useState<ComandaDia[]>([]);
   const [cargando, setCargando] = useState(true);
   const [imprimiendoId, setImprimiendoId] = useState<string | null>(null);
   const procesadosRef = useRef<Set<string>>(new Set());
 
   const supabase = useMemo(() => createClient(), []);
-
-  useEffect(() => {
-    try {
-      const guardado = window.localStorage.getItem(CLAVE_ESTACION_IMPRESION);
-      if (guardado === "1") setActiva(true);
-    } catch {
-      /* sin almacenamiento */
-    }
-  }, []);
-
-  function alternarEstacion() {
-    setActiva((prev) => {
-      const sig = !prev;
-      try {
-        window.localStorage.setItem(CLAVE_ESTACION_IMPRESION, sig ? "1" : "0");
-      } catch {
-        /* sin almacenamiento */
-      }
-      return sig;
-    });
-  }
 
   const cargarComandasHoyDesdeBD = useCallback(async () => {
     setCargando(true);
@@ -215,20 +253,17 @@ export default function EstacionImpresionPage() {
       const pedidosById = new Map(pedidosCompletos.map((p) => [p.id, p]));
 
       const reciboItemsPorPedido = new Map<string, ItemReciboCobro[]>();
-      const gruposEnvio = new Map<
+      const detallesPorPedido = new Map<
         string,
         {
-          pedidoId: string;
-          createdAtMs: number;
-          items: {
-            id: string;
-            nombre: string;
-            cantidad: number;
-            notas: string | null;
-            horaPedido: string;
-            recienPedido: boolean;
-          }[];
-        }
+          id: string;
+          nombre: string;
+          cantidad: number;
+          notas: string | null;
+          horaPedido: string;
+          creadoMs: number;
+          recienPedido: boolean;
+        }[]
       >();
 
       for (const d of detallesData ?? []) {
@@ -250,40 +285,70 @@ export default function EstacionImpresionPage() {
             ? new Date(p.created_at).getTime()
             : Date.now();
         const horaItem = formatearHoraBolivia(new Date(creadoMs));
-        const ventana = claveVentanaEnvio(d.created_at || p.created_at);
-        const claveGrupo = `${p.id}:${ventana}`;
 
-        const actual = gruposEnvio.get(claveGrupo);
-        const itemObj = {
+        const listaDet = detallesPorPedido.get(d.pedido_id) ?? [];
+        listaDet.push({
           id: d.id,
           nombre: d.nombre_item || "Ítem",
           cantidad: Number(d.cantidad || 1),
           notas: d.notas_item ?? null,
           horaPedido: horaItem,
+          creadoMs,
           recienPedido: false,
-        };
-
-        if (!actual) {
-          gruposEnvio.set(claveGrupo, {
-            pedidoId: p.id,
-            createdAtMs: creadoMs,
-            items: [itemObj],
-          });
-        } else {
-          actual.createdAtMs = Math.max(actual.createdAtMs, creadoMs);
-          actual.items.push(itemObj);
-        }
+        });
+        detallesPorPedido.set(d.pedido_id, listaDet);
       }
 
       const construidas: ComandaDia[] = [];
 
-      for (const [claveGrupo, grp] of gruposEnvio.entries()) {
-        const p = pedidosById.get(grp.pedidoId);
-        if (!p || grp.items.length === 0) continue;
+      for (const [pid, listaDet] of detallesPorPedido.entries()) {
+        const p = pedidosById.get(pid);
+        if (!p || listaDet.length === 0) continue;
+
+        const ordenados = [...listaDet].sort((a, b) => a.creadoMs - b.creadoMs);
+        const gruposTanda: {
+          inicioMs: number;
+          finMs: number;
+          items: ItemParaCocina[];
+        }[] = [];
+
+        for (const item of ordenados) {
+          const ultimoGrupo = gruposTanda[gruposTanda.length - 1];
+          if (
+            !ultimoGrupo ||
+            item.creadoMs - ultimoGrupo.inicioMs > VENTANA_AGRUPACION_MS
+          ) {
+            gruposTanda.push({
+              inicioMs: item.creadoMs,
+              finMs: item.creadoMs,
+              items: [
+                {
+                  id: item.id,
+                  nombre: item.nombre,
+                  cantidad: item.cantidad,
+                  notas: item.notas,
+                  horaPedido: item.horaPedido,
+                  recienPedido: item.recienPedido,
+                },
+              ],
+            });
+          } else {
+            ultimoGrupo.finMs = Math.max(ultimoGrupo.finMs, item.creadoMs);
+            ultimoGrupo.items.push({
+              id: item.id,
+              nombre: item.nombre,
+              cantidad: item.cantidad,
+              notas: item.notas,
+              horaPedido: item.horaPedido,
+              recienPedido: item.recienPedido,
+            });
+          }
+        }
 
         const nombreMesa = p.mesa_id
           ? mapaMesas.get(p.mesa_id) || "Mesa"
           : null;
+<<<<<<< HEAD
 
         const tieneItemLlevar = grp.items.some((it) =>
           String(it.notas || "")
@@ -314,11 +379,13 @@ export default function EstacionImpresionPage() {
           destino = nombreMesa;
         }
 
+=======
+>>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
         const mesero = p.mesero_id
           ? mapaMeseros.get(p.mesero_id) || "Personal"
           : "Personal";
-        const horaEnvio = formatearHoraBolivia(new Date(grp.createdAtMs));
 
+<<<<<<< HEAD
         construidas.push({
           id: `bd-${claveGrupo}`,
           pedidoId: p.id,
@@ -331,6 +398,38 @@ export default function EstacionImpresionPage() {
           createdAtMs: grp.createdAtMs,
           tipo: "NUEVA_COMANDA",
           items: grp.items,
+=======
+        gruposTanda.forEach((grp, idx) => {
+          const tieneItemLlevar = grp.items.some((it) =>
+            String(it.notas || "")
+              .toLowerCase()
+              .includes("para llevar"),
+          );
+          const esLlevar =
+            p.origen === "llevar" || !p.mesa_id || tieneItemLlevar;
+
+          let destino = "Mesa";
+          if (nombreMesa && tieneItemLlevar) {
+            destino = `${nombreMesa} · Para llevar${p.cliente_nombre ? ` (${p.cliente_nombre})` : ""}`;
+          } else if (esLlevar) {
+            destino = p.cliente_nombre || "Para llevar";
+          } else if (nombreMesa) {
+            destino = nombreMesa;
+          }
+
+          construidas.push({
+            id: `bd-${pid}-${idx}-${grp.inicioMs}`,
+            pedidoId: p.id,
+            mesaId: p.mesa_id ?? null,
+            esLlevar,
+            destino,
+            mesero,
+            horaEnvio: formatearHoraBolivia(new Date(grp.finMs)),
+            createdAtMs: grp.finMs,
+            tipo: "NUEVA_COMANDA",
+            items: grp.items,
+          });
+>>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
         });
       }
 
@@ -410,8 +509,7 @@ export default function EstacionImpresionPage() {
         });
       }
 
-      construidas.sort((a, b) => b.createdAtMs - a.createdAtMs);
-      setComandasDia(construidas);
+      setComandasDia(fusionarComandasMismaTanda(construidas));
     } finally {
       setCargando(false);
     }
@@ -514,7 +612,6 @@ export default function EstacionImpresionPage() {
         );
 
         let nuevaEntrada: ComandaDia | null = null;
-        let esReciboConRelevo = false;
 
         if (evento.tipo === "NUEVA_COMANDA") {
           const itemsArr = Array.isArray(evento.items) ? evento.items : [];
@@ -555,9 +652,6 @@ export default function EstacionImpresionPage() {
         } else if (evento.tipo === "RECIBO_COBRO") {
           const meseroNom = evento.mesero || "Personal";
           const cobradorNom = evento.cobradoPor || meseroNom;
-          esReciboConRelevo =
-            Boolean(evento.cobradoPor) &&
-            cobradorNom.trim().toLowerCase() !== meseroNom.trim().toLowerCase();
 
           nuevaEntrada = {
             id: `rt-rec-${ahoraMs}-${Math.random().toString(36).slice(2, 7)}`,
@@ -587,15 +681,16 @@ export default function EstacionImpresionPage() {
         if (!nuevaEntrada) return;
 
         setComandasDia((prev) =>
-          [nuevaEntrada!, ...prev].sort(
-            (a, b) => b.createdAtMs - a.createdAtMs,
-          ),
+          fusionarComandasMismaTanda([nuevaEntrada!, ...prev]),
         );
 
+<<<<<<< HEAD
         if (activa && !esReciboConRelevo) {
           await ejecutarImpresionComanda(nuevaEntrada);
         }
 
+=======
+>>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
         if (evento.tipo !== "RECIBO_COBRO") {
           setTimeout(() => {
             void cargarComandasHoyDesdeBD();
@@ -628,40 +723,34 @@ export default function EstacionImpresionPage() {
     return () => {
       void supabase.removeChannel(canal);
     };
-  }, [supabase, activa, ejecutarImpresionComanda, cargarComandasHoyDesdeBD]);
+  }, [supabase, cargarComandasHoyDesdeBD]);
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-white/10 bg-stone-900/90 p-5">
         <div className="flex items-center gap-3.5">
-          <span
-            className={`h-3.5 w-3.5 rounded-full ${
-              activa ? "bg-emerald-400" : "bg-stone-500"
-            }`}
-          />
+          <span className="h-3.5 w-3.5 rounded-full bg-emerald-400" />
           <div>
             <h1 className="text-lg font-black text-white">
               Estación de impresión en tiempo real
             </h1>
             <p className="text-xs text-stone-400">
+<<<<<<< HEAD
               {activa
                 ? "Activa en este equipo: imprime automáticamente al llegar comandas, reservas, recibos normales o anulaciones de hoy."
                 : "Apagada: muestra todas las comandas, reservas y recibos de hoy en tiempo real y puedes imprimir cualquiera con su botón."}
+=======
+              Recepción en vivo en caja: todas las comandas, anulaciones y
+              recibos de hoy aparecen aquí ordenados para imprimir manualmente
+              desde cada tarjeta.
+>>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={alternarEstacion}
-          className={`rounded-2xl px-5 py-3 text-xs font-black transition active:scale-95 ${
-            activa
-              ? "bg-emerald-400 text-stone-950 shadow-lg shadow-emerald-500/20"
-              : "border border-white/15 bg-stone-950 text-white hover:border-amber-400/50"
-          }`}
-        >
-          {activa ? "🖨️ Estación activa aquí" : "Activar impresión aquí"}
-        </button>
+        <span className="rounded-2xl border border-emerald-400/30 bg-emerald-400/10 px-4 py-2 text-xs font-black text-emerald-300">
+          🖨️ Impresión manual por ticket
+        </span>
       </div>
 
       <div className="rounded-3xl border border-white/10 bg-stone-900/70 p-5">
