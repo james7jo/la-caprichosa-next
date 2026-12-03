@@ -49,8 +49,55 @@ export type PerfilCobrador = {
 
 export type MetodoCobroMesa = "efectivo" | "qr" | "mixto";
 
+const QR_IMAGEN_SRC = "/qr-cobro.png";
+
 const nomMesa = (m: Pick<MesaCobroItem, "nombre" | "numero">) =>
   m.nombre || `Mesa ${m.numero}`;
+
+function VisorQrCobro({
+  montoBs,
+  compacto = false,
+}: {
+  montoBs: number;
+  compacto?: boolean;
+}) {
+  const [sinImagen, setSinImagen] = useState(false);
+
+  return (
+    <div className="space-y-2 rounded-2xl border border-sky-400/35 bg-stone-950 p-3.5 text-center">
+      <div className="flex items-center justify-between text-xs">
+        <span className="font-bold text-sky-300">QR para escanear</span>
+        <span className="font-black tabular-nums text-emerald-300">
+          Bs {montoBs.toFixed(2)}
+        </span>
+      </div>
+
+      <div
+        className={`mx-auto flex items-center justify-center overflow-hidden rounded-2xl border border-white/10 bg-white p-2 ${
+          compacto ? "h-40 w-40" : "h-52 w-52"
+        }`}
+      >
+        {sinImagen ? (
+          <p className="px-2 text-[11px] font-bold text-stone-800">
+            Falta public/qr-cobro.png
+          </p>
+        ) : (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={QR_IMAGEN_SRC}
+            alt={`Código QR por Bs ${montoBs.toFixed(2)}`}
+            onError={() => setSinImagen(true)}
+            className="h-full w-full object-contain"
+          />
+        )}
+      </div>
+
+      <p className="text-[11px] text-stone-400">
+        Muestra este QR en pantalla y confirma cuando el pago figure abonado.
+      </p>
+    </div>
+  );
+}
 
 export function ModalCobroMesa({
   abierto,
@@ -128,15 +175,15 @@ export function ModalCobroMesa({
 
   const esMismoUsuarioQueAtendio = Boolean(
     usuarioActualId &&
-    cobradorSeleccionadoId === usuarioActualId &&
-    (!meseroOriginalId || String(meseroOriginalId) === String(usuarioActualId)),
+      cobradorSeleccionadoId === usuarioActualId &&
+      (!meseroOriginalId || String(meseroOriginalId) === String(usuarioActualId)),
   );
   const requierePassword = !esMismoUsuarioQueAtendio;
 
   const esRelevo = Boolean(
     meseroOriginalId &&
-    cobradorSeleccionadoId &&
-    String(meseroOriginalId) !== String(cobradorSeleccionadoId),
+      cobradorSeleccionadoId &&
+      String(meseroOriginalId) !== String(cobradorSeleccionadoId),
   );
 
   const nombrePerfil = (id?: string | null) =>
@@ -185,8 +232,7 @@ export function ModalCobroMesa({
 
     const idCobradorFinal = cobradorIdInput || usuarioActualId || "";
     const perfilCob = perfiles.find((p) => p.id === idCobradorFinal);
-    const nombreCobradorReal =
-      perfilCob?.nombre || nombrePerfil(idCobradorFinal);
+    const nombreCobradorReal = perfilCob?.nombre || nombrePerfil(idCobradorFinal);
     const nombreMeseroAtendio = nombrePerfil(meseroOriginalId);
 
     const notaCombinada = [
@@ -267,7 +313,9 @@ export function ModalCobroMesa({
         (res && "esRelevo" in res && res.esRelevo) || esRelevo,
       );
 
-      // Si hubo relevo, notifica a la estación para registro/reimpresión controlada sin disparar auto-impresión
+      const forzarSinAutoImprimir =
+        huboRelevoConfirmado || !esEstacionImpresionLocalActiva();
+
       void imprimirReciboEnEstacion({
         pedidoId: pedido.id,
         mesaId: mesaCabeza.id,
@@ -299,7 +347,7 @@ export function ModalCobroMesa({
           subtotal: Number(it.subtotal || 0),
           notas: it.notas_item,
         })),
-        soloRemoto: huboRelevoConfirmado || !esEstacionImpresionLocalActiva(),
+        soloRemoto: forzarSinAutoImprimir,
       }).catch(() => null);
 
       onCobroExitoso();
@@ -374,6 +422,8 @@ export function ModalCobroMesa({
             </button>
           ))}
         </div>
+
+        {metodoPago === "qr" && <VisorQrCobro montoBs={totalConPropina} />}
 
         {metodoPago === "efectivo" && (
           <div className="space-y-1.5">
@@ -463,6 +513,8 @@ export function ModalCobroMesa({
                     : `Excede Bs ${Math.abs(diferenciaMixto).toFixed(2)}`}
               </span>
             </div>
+
+            {mixtoQrNum > 0 && <VisorQrCobro montoBs={mixtoQrNum} compacto />}
           </div>
         )}
 

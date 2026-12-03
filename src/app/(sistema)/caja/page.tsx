@@ -49,8 +49,55 @@ type PerfilOperador = {
 
 type MetodoCobroCaja = "efectivo" | "qr" | "mixto";
 
+const QR_IMAGEN_SRC = "/qr-cobro.png";
+
 const tarjetaClase =
   "rounded-3xl border border-white/[0.07] bg-gradient-to-b from-stone-900 to-stone-900/60 p-5 sm:p-6 shadow-lg shadow-black/20";
+
+function VisorQrCobro({
+  montoBs,
+  compacto = false,
+}: {
+  montoBs: number;
+  compacto?: boolean;
+}) {
+  const [sinImagen, setSinImagen] = useState(false);
+
+  return (
+    <div className="space-y-2 rounded-2xl border border-sky-400/35 bg-stone-950 p-3.5 text-center">
+      <div className="flex items-center justify-between text-xs">
+        <span className="font-bold text-sky-300">QR para escanear</span>
+        <span className="font-black tabular-nums text-emerald-300">
+          Bs {montoBs.toFixed(2)}
+        </span>
+      </div>
+
+      <div
+        className={`mx-auto flex items-center justify-center overflow-hidden rounded-2xl border border-white/10 bg-white p-2 ${
+          compacto ? "h-40 w-40" : "h-52 w-52"
+        }`}
+      >
+        {sinImagen ? (
+          <p className="px-2 text-[11px] font-bold text-stone-800">
+            Falta public/qr-cobro.png
+          </p>
+        ) : (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={QR_IMAGEN_SRC}
+            alt={`Código QR por Bs ${montoBs.toFixed(2)}`}
+            onError={() => setSinImagen(true)}
+            className="h-full w-full object-contain"
+          />
+        )}
+      </div>
+
+      <p className="text-[11px] text-stone-400">
+        Muestra este QR en pantalla y confirma cuando el pago figure abonado.
+      </p>
+    </div>
+  );
+}
 
 export default function CajaPage() {
   const router = useRouter();
@@ -116,7 +163,11 @@ export default function CajaPage() {
       supabase
         .from("detalle_pedidos")
         .select("id, pedido_id, nombre_item, cantidad, subtotal, notas_item"),
-      supabase.from("profiles").select("id, nombre, username"),
+      supabase
+        .from("profiles")
+        .select("id, nombre, username")
+        .neq("activo", false)
+        .order("nombre", { ascending: true }),
     ]);
 
     const itemsPorPedido = new Map<string, ItemPedidoCaja[]>();
@@ -248,16 +299,16 @@ export default function CajaPage() {
 
   const esMismoUsuarioQueAtendio = Boolean(
     usuarioActualId &&
-    cobradorEfectivoId === usuarioActualId &&
-    (!meseroOriginalIdModal ||
-      String(meseroOriginalIdModal) === String(usuarioActualId)),
+      cobradorEfectivoId === usuarioActualId &&
+      (!meseroOriginalIdModal ||
+        String(meseroOriginalIdModal) === String(usuarioActualId)),
   );
   const requierePassword = !esMismoUsuarioQueAtendio;
 
   const esRelevoModal = Boolean(
     meseroOriginalIdModal &&
-    cobradorEfectivoId &&
-    String(meseroOriginalIdModal) !== String(cobradorEfectivoId),
+      cobradorEfectivoId &&
+      String(meseroOriginalIdModal) !== String(cobradorEfectivoId),
   );
 
   function obtenerNombrePerfil(perfilId?: string | null) {
@@ -295,6 +346,7 @@ export default function CajaPage() {
     mesaId: string | null;
     mesa: string;
     mesero: string;
+    cobradoPor: string;
     metodo: MetodoCobroCaja;
     subtotal: number;
     propina: number;
@@ -308,6 +360,7 @@ export default function CajaPage() {
       subtotal: number;
       notas?: string | null;
     }[];
+    forzarSinAutoImprimir: boolean;
   }) {
     void imprimirReciboEnEstacion({
       pedidoId: datosRecibo.pedidoId,
@@ -315,6 +368,7 @@ export default function CajaPage() {
       destino: datosRecibo.mesa,
       entregaA: `Entregar / Cobrar: ${datosRecibo.mesa}`,
       mesero: datosRecibo.mesero,
+      cobradoPor: datosRecibo.cobradoPor,
       metodo: datosRecibo.metodo,
       subtotal: datosRecibo.subtotal,
       propina: datosRecibo.propina,
@@ -323,7 +377,7 @@ export default function CajaPage() {
       cambio: datosRecibo.cambio,
       nota: datosRecibo.nota,
       items: datosRecibo.items,
-      soloRemoto: !esEstacionImpresionLocalActiva(),
+      soloRemoto: datosRecibo.forzarSinAutoImprimir,
     }).catch(() => null);
   }
 
@@ -381,7 +435,11 @@ export default function CajaPage() {
     const efActual = mixtoEfectivoNum;
     const qrActual = mixtoQrNum;
     const passActual = requierePassword ? passwordCobradorInput : "";
-    const perfilCobrador = perfiles.find((p) => p.id === cobradorEfectivoId);
+    const cobradorIdSeleccionado = cobradorEfectivoId || usuarioActualId || "";
+    const perfilCobrador = perfiles.find((p) => p.id === cobradorIdSeleccionado);
+    const nombreCobradorReal =
+      perfilCobrador?.nombre || obtenerNombrePerfil(cobradorIdSeleccionado);
+    const nombreMeseroAtendio = obtenerNombrePerfil(meseroIdActual);
     const usernameCobradorActual = perfilCobrador?.username ?? null;
     const asumeRelevoActual = esRelevoModal ? asumeRelevo : false;
     const motivoRelevoActual = esRelevoModal
@@ -395,22 +453,29 @@ export default function CajaPage() {
         .map((m) => m.id),
     ];
 
-    const notaFinal =
+    const notaFinal = [
       metodoActual === "mixto"
-        ? [
-            `Mixto: Efectivo Bs ${efActual.toFixed(2)} + QR Bs ${qrActual.toFixed(2)}`,
-            notaCobroInput.trim(),
-          ]
-            .filter(Boolean)
-            .join(" · ")
-        : notaCobroInput.trim() || null;
+        ? `Mixto: Efectivo Bs ${efActual.toFixed(2)} + QR Bs ${qrActual.toFixed(2)}`
+        : null,
+      notaCobroInput.trim() || null,
+      esRelevoModal
+        ? `[RELEVO] Atendió: ${nombreMeseroAtendio} · Cobró: ${nombreCobradorReal}${
+            motivoRelevoActual ? ` · Motivo: ${motivoRelevoActual}` : ""
+          }`
+        : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
 
-    // 1. Envía el recibo directo a la estación de impresión (sin abrir PDF en el navegador)
+    const forzarSinAutoImprimir =
+      esRelevoModal || !esEstacionImpresionLocalActiva();
+
     dispararReciboEnEstacion({
       pedidoId: pedidoIdActual,
       mesaId: cabezaIdActual,
       mesa: nombreCobrado,
-      mesero: obtenerNombrePerfil(meseroIdActual),
+      mesero: nombreMeseroAtendio,
+      cobradoPor: nombreCobradorReal,
       metodo: metodoActual,
       subtotal: subtotalCuentaModal,
       propina: propinaActual,
@@ -427,16 +492,16 @@ export default function CajaPage() {
         diferenciaCambioModal >= 0
           ? diferenciaCambioModal
           : null,
-      nota: notaFinal,
+      nota: notaFinal || null,
       items: pedidoModal.items.map((it) => ({
         nombre: it.nombre_item,
         cantidad: it.cantidad,
         subtotal: Number(it.subtotal || 0),
         notas: it.notas_item,
       })),
+      forzarSinAutoImprimir,
     });
 
-    // 2. Resuelve el estado en UI y cierra el modal antes de ejecutar las actions de caja
     setMesas((prev) =>
       prev.map((m) =>
         m.id === cabezaIdActual || m.unida_con_id === cabezaIdActual
@@ -459,7 +524,6 @@ export default function CajaPage() {
       texto: `Cobro aplicado (${metodoActual.toUpperCase()}) en ${nombreCobrado} · Recibo enviado a impresión.`,
     });
 
-    // 3. Ejecuta las actions / persistencia en caja
     startTransition(async () => {
       if (metodoActual === "mixto") {
         const checkAuth = await cobrarCuentaEnCaja({
@@ -467,6 +531,7 @@ export default function CajaPage() {
           metodo: "efectivo",
           propina: 0,
           password: passActual,
+          cobradorId: cobradorIdSeleccionado || undefined,
           usernameCobrador: usernameCobradorActual,
           asumeResponsabilidadRelevo: asumeRelevoActual,
           motivoRelevo: motivoRelevoActual,
@@ -479,7 +544,7 @@ export default function CajaPage() {
         }
 
         const supabase = createClient();
-        const cobradorRealId = cobradorEfectivoId || usuarioActualId;
+        const cobradorRealId = cobradorIdSeleccionado || usuarioActualId;
 
         if (efActual > 0 && qrActual > 0) {
           await supabase
@@ -518,6 +583,13 @@ export default function CajaPage() {
           }
         }
 
+        if (notaFinal) {
+          await supabase
+            .from("pedidos")
+            .update({ notas: notaFinal })
+            .eq("id", pedidoIdActual);
+        }
+
         if (idsMesasAfectadas.length > 0) {
           await supabase
             .from("mesas")
@@ -539,6 +611,7 @@ export default function CajaPage() {
         metodo: metodoActual,
         propina: propinaActual,
         password: passActual,
+        cobradorId: cobradorIdSeleccionado || undefined,
         usernameCobrador: usernameCobradorActual,
         asumeResponsabilidadRelevo: asumeRelevoActual,
         motivoRelevo: motivoRelevoActual,
@@ -548,6 +621,14 @@ export default function CajaPage() {
         setMensaje({ tipo: "error", texto: res.error });
         await cargarDatosCaja();
         return;
+      }
+
+      if (notaFinal) {
+        const supabase = createClient();
+        await supabase
+          .from("pedidos")
+          .update({ notas: notaFinal })
+          .eq("id", pedidoIdActual);
       }
 
       await cargarDatosCaja();
@@ -829,6 +910,10 @@ export default function CajaPage() {
                   </div>
                 </div>
 
+                {metodoPago === "qr" && (
+                  <VisorQrCobro montoBs={totalConPropinaModal} />
+                )}
+
                 {metodoPago === "mixto" ? (
                   <div className="space-y-2.5 rounded-2xl border border-amber-400/25 bg-stone-950 p-3.5">
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -909,6 +994,10 @@ export default function CajaPage() {
                             : `Excede Bs ${Math.abs(diferenciaMixtoModal).toFixed(2)}`}
                       </span>
                     </div>
+
+                    {mixtoQrNum > 0 && (
+                      <VisorQrCobro montoBs={mixtoQrNum} compacto />
+                    )}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1071,7 +1160,9 @@ export default function CajaPage() {
                   >
                     {isPending
                       ? "Aplicando cobro..."
-                      : "🧾 Confirmar pago e imprimir recibo"}
+                      : esRelevoModal
+                        ? "🧾 Confirmar cobro por relevo e imprimir"
+                        : "🧾 Confirmar pago e imprimir recibo"}
                   </button>
                 </div>
               </form>

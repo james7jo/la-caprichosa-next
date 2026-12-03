@@ -21,6 +21,8 @@ import {
 
 type MetodoCobroLlevar = "efectivo" | "qr" | "mixto";
 
+const QR_IMAGEN_SRC = "/qr-cobro.png";
+
 function esHoyBolivia(iso?: string | null): boolean {
   if (!iso) return true;
   const hoy = new Intl.DateTimeFormat("en-CA", {
@@ -38,6 +40,51 @@ function esHoyBolivia(iso?: string | null): boolean {
   }).format(new Date(iso));
 
   return hoy === dia;
+}
+
+function VisorQrCobro({
+  montoBs,
+  compacto = false,
+}: {
+  montoBs: number;
+  compacto?: boolean;
+}) {
+  const [sinImagen, setSinImagen] = useState(false);
+
+  return (
+    <div className="space-y-2 rounded-2xl border border-sky-400/35 bg-stone-950 p-3.5 text-center">
+      <div className="flex items-center justify-between text-xs">
+        <span className="font-bold text-sky-300">QR para escanear</span>
+        <span className="font-black tabular-nums text-emerald-300">
+          Bs {montoBs.toFixed(2)}
+        </span>
+      </div>
+
+      <div
+        className={`mx-auto flex items-center justify-center overflow-hidden rounded-2xl border border-white/10 bg-white p-2 ${
+          compacto ? "h-40 w-40" : "h-52 w-52"
+        }`}
+      >
+        {sinImagen ? (
+          <p className="px-2 text-[11px] font-bold text-stone-800">
+            Falta public/qr-cobro.png
+          </p>
+        ) : (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={QR_IMAGEN_SRC}
+            alt={`Código QR por Bs ${montoBs.toFixed(2)}`}
+            onError={() => setSinImagen(true)}
+            className="h-full w-full object-contain"
+          />
+        )}
+      </div>
+
+      <p className="text-[11px] text-stone-400">
+        Muestra este QR en pantalla y confirma cuando el pago figure abonado.
+      </p>
+    </div>
+  );
 }
 
 export default function CajaLlevarPage() {
@@ -212,7 +259,7 @@ export default function CajaLlevarPage() {
 
   function confirmarCobroDirecto(e: React.FormEvent) {
     e.preventDefault();
-    if (!pedidoCobrar) return;
+    if (!pedidoCobrar || isPendingCobro) return;
     setAviso(null);
 
     if (
@@ -448,7 +495,7 @@ export default function CajaLlevarPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
           <form
             onSubmit={confirmarCobroDirecto}
-            className="w-full max-w-md space-y-4 rounded-3xl border border-white/10 bg-stone-900 p-5 shadow-2xl"
+            className="max-h-[92dvh] w-full max-w-md space-y-4 overflow-y-auto rounded-3xl border border-white/10 bg-stone-900 p-5 shadow-2xl"
           >
             <div className="flex items-start justify-between gap-2 border-b border-white/[0.08] pb-3">
               <div>
@@ -492,37 +539,43 @@ export default function CajaLlevarPage() {
               ))}
             </div>
 
+            {metodoPago === "qr" && (
+              <VisorQrCobro montoBs={totalCobroConPropina} />
+            )}
+
             {metodoPago === "mixto" ? (
-              <div className="grid grid-cols-2 gap-2.5 rounded-2xl border border-white/10 bg-stone-950 p-3">
-                <div>
-                  <label className="mb-1 block text-[11px] font-bold text-stone-300">
-                    Efectivo (Bs)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={mixtoEfectivoInput}
-                    onChange={(e) => setMixtoEfectivoInput(e.target.value)}
-                    placeholder="0.00"
-                    className="w-full rounded-xl border border-white/10 bg-stone-900 px-3 py-2 text-sm text-white"
-                  />
+              <div className="space-y-2.5 rounded-2xl border border-white/10 bg-stone-950 p-3">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-stone-300">
+                      Efectivo (Bs)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={mixtoEfectivoInput}
+                      onChange={(e) => setMixtoEfectivoInput(e.target.value)}
+                      placeholder="0.00"
+                      className="w-full rounded-xl border border-white/10 bg-stone-900 px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold text-stone-300">
+                      QR (Bs)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={mixtoQrInput}
+                      onChange={(e) => setMixtoQrInput(e.target.value)}
+                      placeholder="0.00"
+                      className="w-full rounded-xl border border-white/10 bg-stone-900 px-3 py-2 text-sm text-white"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-bold text-stone-300">
-                    QR (Bs)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={mixtoQrInput}
-                    onChange={(e) => setMixtoQrInput(e.target.value)}
-                    placeholder="0.00"
-                    className="w-full rounded-xl border border-white/10 bg-stone-900 px-3 py-2 text-sm text-white"
-                  />
-                </div>
-                <p className="col-span-2 text-[11px] text-stone-400">
+                <p className="text-[11px] text-stone-400">
                   Suma: Bs {sumaMixta.toFixed(2)}{" "}
                   {Math.abs(diffMixto) < 0.009 && sumaMixta > 0
                     ? "· Cuadrado ✅"
@@ -530,6 +583,10 @@ export default function CajaLlevarPage() {
                       ? `· Falta Bs ${diffMixto.toFixed(2)}`
                       : `· Excede Bs ${Math.abs(diffMixto).toFixed(2)}`}
                 </p>
+
+                {mixtoQrNum > 0 && (
+                  <VisorQrCobro montoBs={mixtoQrNum} compacto />
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-2 gap-2.5">
