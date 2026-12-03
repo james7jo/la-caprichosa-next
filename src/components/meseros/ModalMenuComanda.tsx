@@ -1458,7 +1458,7 @@ export function ModalMenuComanda({
                   onClick={descartarYSalir}
                   className="h-11 rounded-2xl border border-rose-400/40 bg-rose-500/10 text-sm font-bold text-rose-200 active:scale-[0.98]"
                 >
-                  Descartar y salir
+                  Descartar y salir...
                 </button>
               </div>
             </div>
