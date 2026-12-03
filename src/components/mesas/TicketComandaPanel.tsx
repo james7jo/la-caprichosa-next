@@ -4,9 +4,21 @@ import { DatosParaLlevarBox } from "./DatosParaLlevarBox";
 import type {
   ItemPedidoComanda,
   MesaComandaActiva,
-  PedidoComanda,
   ProductoComanda,
 } from "./ModalMenuComanda";
+
+export type PedidoComandaTicket = {
+  id: string;
+  origen: string;
+  estado: string;
+  mesa_id?: string | null;
+  mesero_id?: string | null;
+  cliente_nombre?: string | null;
+  notas?: string | null;
+  total: number;
+  created_at?: string;
+  items: ItemPedidoComanda[];
+};
 
 export type LineaTicketComanda = {
   key: string;
@@ -82,7 +94,7 @@ export function TicketComandaPanel({
   onChangeMotivoCambioMesa?: (motivo: string) => void;
   onConfirmarCambioMesa?: () => void;
   cambiandoMesa?: boolean;
-  pedidoActual: PedidoComanda | null;
+  pedidoActual: PedidoComandaTicket | null;
   nombreMeseroOriginal: string;
   ultimoEnvioHora: string | null;
   totalProductos: number;
@@ -120,7 +132,9 @@ export function TicketComandaPanel({
             <span className="font-bold text-stone-200">
               {nombreMeseroOriginal}
             </span>
-            {pedidoActual?.notas?.includes("[RELEVO") ? " · Con relevo" : ""}
+            {String(pedidoActual?.notas ?? "").includes("[RELEVO")
+              ? " · Con relevo"
+              : ""}
             {ultimoEnvioHora ? ` · enviada ${ultimoEnvioHora}` : ""}
           </p>
         </div>
