@@ -45,6 +45,8 @@ type ComandaDia = {
   };
 };
 
+const VENTANA_AGRUPACION_MS = 30_000;
+
 function obtenerClaveDiaBolivia(date: Date = new Date()): string {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/La_Paz",
@@ -76,11 +78,62 @@ function detectarSiEsLlevar(
   return t.includes("llevar") || /\bll-\d+\b/i.test(textoDestino);
 }
 
-function claveVentanaEnvio(iso?: string | null): string {
-  if (!iso) return "sin-hora";
-  const ms = new Date(iso).getTime();
-  if (!Number.isFinite(ms)) return "sin-hora";
-  return String(Math.floor(ms / 20_000));
+function fusionarComandasMismaTanda(lista: ComandaDia[]): ComandaDia[] {
+  const ordenadas = [...lista].sort((a, b) => a.createdAtMs - b.createdAtMs);
+  const resultado: ComandaDia[] = [];
+
+  for (const actual of ordenadas) {
+    if (actual.tipo !== "NUEVA_COMANDA") {
+      resultado.push(actual);
+      continue;
+    }
+
+    const idxExistente = resultado.findIndex((prev) => {
+      if (prev.tipo !== "NUEVA_COMANDA") return false;
+      const mismoPedido =
+        Boolean(prev.pedidoId && actual.pedidoId) &&
+        prev.pedidoId === actual.pedidoId;
+      const mismoDestinoYMesero =
+        prev.destino.trim().toLowerCase() ===
+          actual.destino.trim().toLowerCase() &&
+        prev.mesero.trim().toLowerCase() === actual.mesero.trim().toLowerCase();
+
+      if (!mismoPedido && !mismoDestinoYMesero) return false;
+      return (
+        Math.abs(actual.createdAtMs - prev.createdAtMs) <= VENTANA_AGRUPACION_MS
+      );
+    });
+
+    if (idxExistente === -1) {
+      resultado.push({ ...actual, items: [...actual.items] });
+    } else {
+      const base = resultado[idxExistente];
+      const itemsCombinados = [...base.items];
+
+      for (const itNuevo of actual.items) {
+        const yaEsta = itemsCombinados.some(
+          (itBase) =>
+            itBase.id === itNuevo.id ||
+            (itBase.nombre === itNuevo.nombre &&
+              itBase.horaPedido === itNuevo.horaPedido &&
+              (itBase.notas || "") === (itNuevo.notas || "")),
+        );
+        if (!yaEsta) {
+          itemsCombinados.push(itNuevo);
+        }
+      }
+
+      const maxMs = Math.max(base.createdAtMs, actual.createdAtMs);
+      resultado[idxExistente] = {
+        ...base,
+        createdAtMs: maxMs,
+        horaEnvio: formatearHoraBolivia(new Date(maxMs)),
+        items: itemsCombinados,
+      };
+    }
+  }
+
+  return resultado.sort((a, b) => b.createdAtMs - a.createdAtMs);
 }
 
 export default function EstacionImpresionPage() {
@@ -176,20 +229,17 @@ export default function EstacionImpresionPage() {
       const pedidosById = new Map(pedidosCompletos.map((p) => [p.id, p]));
 
       const reciboItemsPorPedido = new Map<string, ItemReciboCobro[]>();
-      const gruposEnvio = new Map<
+      const detallesPorPedido = new Map<
         string,
         {
-          pedidoId: string;
-          createdAtMs: number;
-          items: {
-            id: string;
-            nombre: string;
-            cantidad: number;
-            notas: string | null;
-            horaPedido: string;
-            recienPedido: boolean;
-          }[];
-        }
+          id: string;
+          nombre: string;
+          cantidad: number;
+          notas: string | null;
+          horaPedido: string;
+          creadoMs: number;
+          recienPedido: boolean;
+        }[]
       >();
 
       for (const d of detallesData ?? []) {
@@ -211,74 +261,103 @@ export default function EstacionImpresionPage() {
             ? new Date(p.created_at).getTime()
             : Date.now();
         const horaItem = formatearHoraBolivia(new Date(creadoMs));
-        const ventana = claveVentanaEnvio(d.created_at || p.created_at);
-        const claveGrupo = `${p.id}:${ventana}`;
 
-        const actual = gruposEnvio.get(claveGrupo);
-        const itemObj = {
+        const listaDet = detallesPorPedido.get(d.pedido_id) ?? [];
+        listaDet.push({
           id: d.id,
           nombre: d.nombre_item || "Ítem",
           cantidad: Number(d.cantidad || 1),
           notas: d.notas_item ?? null,
           horaPedido: horaItem,
+          creadoMs,
           recienPedido: false,
-        };
-
-        if (!actual) {
-          gruposEnvio.set(claveGrupo, {
-            pedidoId: p.id,
-            createdAtMs: creadoMs,
-            items: [itemObj],
-          });
-        } else {
-          actual.createdAtMs = Math.max(actual.createdAtMs, creadoMs);
-          actual.items.push(itemObj);
-        }
+        });
+        detallesPorPedido.set(d.pedido_id, listaDet);
       }
 
       const construidas: ComandaDia[] = [];
 
-      for (const [claveGrupo, grp] of gruposEnvio.entries()) {
-        const p = pedidosById.get(grp.pedidoId);
-        if (!p || grp.items.length === 0) continue;
+      for (const [pid, listaDet] of detallesPorPedido.entries()) {
+        const p = pedidosById.get(pid);
+        if (!p || listaDet.length === 0) continue;
+
+        const ordenados = [...listaDet].sort((a, b) => a.creadoMs - b.creadoMs);
+        const gruposTanda: {
+          inicioMs: number;
+          finMs: number;
+          items: ItemParaCocina[];
+        }[] = [];
+
+        for (const item of ordenados) {
+          const ultimoGrupo = gruposTanda[gruposTanda.length - 1];
+          if (
+            !ultimoGrupo ||
+            item.creadoMs - ultimoGrupo.inicioMs > VENTANA_AGRUPACION_MS
+          ) {
+            gruposTanda.push({
+              inicioMs: item.creadoMs,
+              finMs: item.creadoMs,
+              items: [
+                {
+                  id: item.id,
+                  nombre: item.nombre,
+                  cantidad: item.cantidad,
+                  notas: item.notas,
+                  horaPedido: item.horaPedido,
+                  recienPedido: item.recienPedido,
+                },
+              ],
+            });
+          } else {
+            ultimoGrupo.finMs = Math.max(ultimoGrupo.finMs, item.creadoMs);
+            ultimoGrupo.items.push({
+              id: item.id,
+              nombre: item.nombre,
+              cantidad: item.cantidad,
+              notas: item.notas,
+              horaPedido: item.horaPedido,
+              recienPedido: item.recienPedido,
+            });
+          }
+        }
 
         const nombreMesa = p.mesa_id
           ? mapaMesas.get(p.mesa_id) || "Mesa"
           : null;
-
-        const tieneItemLlevar = grp.items.some((it) =>
-          String(it.notas || "")
-            .toLowerCase()
-            .includes("para llevar"),
-        );
-
-        const esLlevar = p.origen === "llevar" || !p.mesa_id || tieneItemLlevar;
-
-        let destino = "Mesa";
-        if (nombreMesa && tieneItemLlevar) {
-          destino = `${nombreMesa} · Para llevar${p.cliente_nombre ? ` (${p.cliente_nombre})` : ""}`;
-        } else if (esLlevar) {
-          destino = p.cliente_nombre || "Para llevar";
-        } else if (nombreMesa) {
-          destino = nombreMesa;
-        }
-
         const mesero = p.mesero_id
           ? mapaMeseros.get(p.mesero_id) || "Personal"
           : "Personal";
-        const horaEnvio = formatearHoraBolivia(new Date(grp.createdAtMs));
 
-        construidas.push({
-          id: `bd-${claveGrupo}`,
-          pedidoId: p.id,
-          mesaId: p.mesa_id ?? null,
-          esLlevar,
-          destino,
-          mesero,
-          horaEnvio,
-          createdAtMs: grp.createdAtMs,
-          tipo: "NUEVA_COMANDA",
-          items: grp.items,
+        gruposTanda.forEach((grp, idx) => {
+          const tieneItemLlevar = grp.items.some((it) =>
+            String(it.notas || "")
+              .toLowerCase()
+              .includes("para llevar"),
+          );
+          const esLlevar =
+            p.origen === "llevar" || !p.mesa_id || tieneItemLlevar;
+
+          let destino = "Mesa";
+          if (nombreMesa && tieneItemLlevar) {
+            destino = `${nombreMesa} · Para llevar${p.cliente_nombre ? ` (${p.cliente_nombre})` : ""}`;
+          } else if (esLlevar) {
+            destino = p.cliente_nombre || "Para llevar";
+          } else if (nombreMesa) {
+            destino = nombreMesa;
+          }
+
+          construidas.push({
+            id: `bd-${pid}-${idx}-${grp.inicioMs}`,
+            pedidoId: p.id,
+            mesaId: p.mesa_id ?? null,
+            esLlevar,
+            destino,
+            mesero,
+            horaEnvio: formatearHoraBolivia(new Date(grp.finMs)),
+            createdAtMs: grp.finMs,
+            tipo: "NUEVA_COMANDA",
+            items: grp.items,
+          });
         });
       }
 
@@ -358,8 +437,7 @@ export default function EstacionImpresionPage() {
         });
       }
 
-      construidas.sort((a, b) => b.createdAtMs - a.createdAtMs);
-      setComandasDia(construidas);
+      setComandasDia(fusionarComandasMismaTanda(construidas));
     } finally {
       setCargando(false);
     }
@@ -525,9 +603,7 @@ export default function EstacionImpresionPage() {
         if (!nuevaEntrada) return;
 
         setComandasDia((prev) =>
-          [nuevaEntrada!, ...prev].sort(
-            (a, b) => b.createdAtMs - a.createdAtMs,
-          ),
+          fusionarComandasMismaTanda([nuevaEntrada!, ...prev]),
         );
 
         if (evento.tipo !== "RECIBO_COBRO") {
