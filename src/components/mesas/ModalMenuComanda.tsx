@@ -12,7 +12,7 @@ import {
 } from "@/actions/ventas-mesas.actions";
 
 /* ------------------------------------------------------------------ */
-/*  Tipos (iguales que antes para no romper las páginas que los usan)   */
+/*  Tipos (alineados para ventas, llevar y ticket sin romper nada)     */
 /* ------------------------------------------------------------------ */
 
 export type CategoriaComanda = {
@@ -48,6 +48,7 @@ export type ItemPedidoComanda = {
   cantidad: number;
   subtotal: number;
   notas_item?: string | null;
+  created_at?: string | null;
 };
 
 export type PedidoComanda = {
@@ -57,6 +58,7 @@ export type PedidoComanda = {
   mesa_id?: string | null;
   mesero_id?: string | null;
   cliente_nombre?: string | null;
+  notas?: string | null;
   total: number;
   created_at?: string;
   items: ItemPedidoComanda[];
@@ -338,8 +340,6 @@ export function ModalMenuComanda({
   const [motivoCambioMesa, setMotivoCambioMesa] = useState("");
   const [confirmarSalida, setConfirmarSalida] = useState(false);
 
-  // Borradores: lo que el mesero va tocando. Vive solo en el teléfono hasta
-  // que se manda la comanda. Uno por mesa, para no perderlo al cambiar.
   const [borradores, setBorradores] = useState<Record<string, Borrador>>({});
   const [enviados, setEnviados] = useState<Set<string>>(() => new Set());
   const [ultimoEnvioHora, setUltimoEnvioHora] = useState<string | null>(null);
@@ -508,7 +508,6 @@ export function ModalMenuComanda({
     });
   }, [productosActivos, catFiltro, busqueda]);
 
-  // Última foto de los datos, para usarla dentro de acciones asíncronas
   const ctx = useRef({
     esLlevar,
     clave,
@@ -548,13 +547,12 @@ export function ModalMenuComanda({
 
   /* ---------- efectos ---------- */
 
-  // Recordar si prefiere fotos o lista
   useEffect(() => {
     try {
       const v = localStorage.getItem(CLAVE_VISTA);
       if (v === "fotos" || v === "lista") setVista(v);
     } catch {
-      /* sin almacenamiento: no pasa nada */
+      /* sin almacenamiento */
     }
   }, []);
 
@@ -564,11 +562,10 @@ export function ModalMenuComanda({
     try {
       localStorage.setItem(CLAVE_VISTA, sig);
     } catch {
-      /* no pasa nada */
+      /* sin almacenamiento */
     }
   }
 
-  // Al cambiar de mesa / modo llevar: limpiar lo de pantalla (los borradores se conservan)
   useEffect(() => {
     setEnviados(new Set());
     marcadoRef.current = new Set();
@@ -593,7 +590,6 @@ export function ModalMenuComanda({
     }
   }, [abierto]);
 
-  // Un pedido que ya estaba en cocina al abrir: sus ítems cuentan como enviados
   useEffect(() => {
     if (!pedidoActual || pedidoActual.estado !== "en_cocina") return;
     if (marcadoRef.current.has(pedidoActual.id)) return;
@@ -602,7 +598,6 @@ export function ModalMenuComanda({
     setEnviados((prev) => new Set([...prev, ...ids]));
   }, [pedidoActual]);
 
-  // Avisar si intenta cerrar la pestaña con productos sin mandar
   const hayBorradores = Object.values(borradores).some(
     (b) => Object.keys(b).length > 0,
   );
@@ -616,7 +611,7 @@ export function ModalMenuComanda({
     return () => window.removeEventListener("beforeunload", f);
   }, [hayBorradores]);
 
-  /* ---------- acciones del borrador (instantáneas, sin servidor) ---------- */
+  /* ---------- acciones del borrador ---------- */
 
   function sumar(id: string) {
     const prod = porId.get(id);
@@ -645,7 +640,7 @@ export function ModalMenuComanda({
     try {
       navigator.vibrate?.(8);
     } catch {
-      /* no pasa nada */
+      /* sin vibración */
     }
   }
 
@@ -672,7 +667,7 @@ export function ModalMenuComanda({
     [],
   );
 
-  /* ---------- acciones con servidor (solo al mandar / quitar guardados) ---------- */
+  /* ---------- acciones con servidor ---------- */
 
   async function quitarLineaGuardada(it: ItemPedidoComanda) {
     if (procesandoIds.includes(it.id)) return;
@@ -702,8 +697,6 @@ export function ModalMenuComanda({
     const cliente = clienteLlevar.trim() || null;
 
     try {
-      /* 1) Guardar el borrador. La primera línea va sola (crea el pedido) y
-            las demás en paralelo, con el pedido ya creado. */
       const guardados: Borrador = {};
       const fallos: string[] = [];
       let pedidoId = pedidoActual?.id ?? null;
@@ -737,7 +730,6 @@ export function ModalMenuComanda({
       };
 
       let i = 0;
-      // Hasta tener un pedido con id, de uno en uno (evita pedidos duplicados)
       while (i < lote.length && !pedidoId) {
         const r = await alta(lote[i][0], lote[i][1], null);
         if (r) {
@@ -752,7 +744,6 @@ export function ModalMenuComanda({
         );
       }
 
-      // Quitar del borrador lo que sí se guardó (lo que falló se queda)
       if (Object.keys(guardados).length > 0) {
         setBorradores((prev) => {
           const actual = { ...(prev[claveEnvio] ?? {}) };
@@ -772,7 +763,6 @@ export function ModalMenuComanda({
         return;
       }
 
-      /* 2) Marcar mesa ocupada y refrescar, al mismo tiempo */
       const tareas: Promise<unknown>[] = [
         Promise.resolve(onActualizadoRef.current?.()).then(() => {
           router.refresh();
@@ -788,7 +778,6 @@ export function ModalMenuComanda({
       await Promise.all(tareas);
       await new Promise((r) => setTimeout(r, 120));
 
-      /* 3) Imprimir solo lo que no se había mandado */
       const c = ctx.current;
       const nuevos = c.itemsMostrados.filter((it) => !c.enviados.has(it.id));
       if (nuevos.length === 0) {
@@ -944,8 +933,9 @@ export function ModalMenuComanda({
     if (
       Boolean(primero.controlar_stock) &&
       Number(primero.stock_actual ?? 0) <= 0
-    )
+    ) {
       return;
+    }
     sumar(primero.id);
     setBusqueda("");
   }
@@ -998,6 +988,7 @@ export function ModalMenuComanda({
           <h4 className="text-sm font-extrabold text-white">Pedido</h4>
           <p className="truncate text-[11px] text-stone-400">
             {nombreMeseroActual}
+            {pedidoActual?.notas?.includes("[RELEVO") ? " · Con relevo" : ""}
             {ultimoEnvioHora ? ` · enviado ${ultimoEnvioHora}` : ""}
           </p>
         </div>
