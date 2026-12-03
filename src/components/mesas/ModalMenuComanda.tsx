@@ -2,10 +2,8 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-<<<<<<< HEAD
+
 import { cobrarCuentaEnCaja } from "@/actions/caja.actions";
-=======
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
 import {
   agregarItemAPedido,
   cambiarMesaPedido,
@@ -338,6 +336,20 @@ export function ModalMenuComanda({
   const [vista, setVista] = useState<Vista>("fotos");
   const [clienteLlevar, setClienteLlevar] = useState("");
   const [pedidoLlevarId, setPedidoLlevarId] = useState<string | null>(null);
+  const [metodoPagoLlevar, setMetodoPagoLlevar] = useState<
+    "efectivo" | "qr" | "mixto"
+  >("efectivo");
+  const [mixtoEfectivoLlevar, setMixtoEfectivoLlevar] = useState("");
+  const [mixtoQrLlevar, setMixtoQrLlevar] = useState("");
+  const [cantidadesComandadas, setCantidadesComandadas] = useState<
+    Record<string, number>
+  >({});
+  const [idsInicialesBD, setIdsInicialesBD] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [comandaBloqueada, setComandaBloqueada] = useState(false);
+  const [extraParaLlevarEnMesa, setExtraParaLlevarEnMesa] = useState(false);
+  const [mesaVinculadaId, setMesaVinculadaId] = useState("");
   const [verPedido, setVerPedido] = useState(false);
   const [mesaParaUnirId, setMesaParaUnirId] = useState("");
   const [nuevaMesaDestinoId, setNuevaMesaDestinoId] = useState("");
@@ -607,15 +619,10 @@ export function ModalMenuComanda({
       setVerPedido(false);
       setConfirmarSalida(false);
       setAviso(null);
-<<<<<<< HEAD
       enviandoRef.current = false;
       return;
-=======
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
     }
-  }, [abierto]);
 
-<<<<<<< HEAD
     setBusqueda("");
     setCatFiltro("Todas");
     setConfirmarSalida(false);
@@ -642,7 +649,7 @@ export function ModalMenuComanda({
       setMesaVinculadaId(mesaActiva?.id ?? "");
     }
   }, [abierto, esLlevar, mesaActiva?.id]);
-=======
+
   useEffect(() => {
     if (!pedidoActual || pedidoActual.estado !== "en_cocina") return;
     if (marcadoRef.current.has(pedidoActual.id)) return;
@@ -650,7 +657,6 @@ export function ModalMenuComanda({
     const ids = pedidoActual.items.map((i) => i.id);
     setEnviados((prev) => new Set([...prev, ...ids]));
   }, [pedidoActual]);
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
 
   const hayBorradores = Object.values(borradores).some(
     (b) => Object.keys(b).length > 0,
@@ -740,7 +746,6 @@ export function ModalMenuComanda({
   }
 
   async function mandarComanda() {
-<<<<<<< HEAD
     if (enviandoRef.current || mandando || comandaBloqueada || porMandar === 0)
       return;
 
@@ -771,9 +776,6 @@ export function ModalMenuComanda({
     }
 
     enviandoRef.current = true;
-=======
-    if (mandando || porMandar === 0) return;
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
     setMandando(true);
     setAviso(null);
 
@@ -866,6 +868,7 @@ export function ModalMenuComanda({
       await new Promise((r) => setTimeout(r, 120));
 
       const c = ctx.current;
+      const pidFinal = c.pedidoActual?.id ?? pedidoId;
       const nuevos = c.itemsMostrados.filter((it) => !c.enviados.has(it.id));
       if (nuevos.length === 0) {
         notificar("alerta", "Se guardó, pero no aparece en el pedido. Revisa.");
@@ -882,7 +885,7 @@ export function ModalMenuComanda({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            pedidoId: c.pedidoActual?.id ?? pedidoId,
+            pedidoId: pidFinal,
             mesaId: c.mesaCabeza?.id ?? null,
             mesero: c.nombreMeseroActual,
             destino,
@@ -910,31 +913,7 @@ export function ModalMenuComanda({
         impresionOk = false;
       }
 
-<<<<<<< HEAD
       if (llevar && pidFinal) {
-        const itemsRecibo =
-          c.itemsMostrados.length > 0
-            ? c.itemsMostrados.map((it) => ({
-                nombre: it.nombre_item,
-                cantidad: Number(it.cantidad || 1),
-                subtotal: Number(it.subtotal || 0),
-                notas: it.notas_item,
-              }))
-            : nuevos.map((n) => ({
-                nombre: n.nombre,
-                cantidad: Number(n.cantidad || 1),
-                subtotal:
-                  Number(porNombre.get(norm(n.nombre))?.precio_base || 0) *
-                  Number(n.cantidad || 1),
-                notas: n.notas,
-              }));
-
-        const subtotalRecibo = Number(
-          itemsRecibo
-            .reduce((acc, it) => acc + Number(it.subtotal || 0), 0)
-            .toFixed(2),
-        );
-
         const partesMixtasEnvio: {
           metodo: "efectivo" | "qr";
           monto: number;
@@ -960,49 +939,21 @@ export function ModalMenuComanda({
           notificar("error", resCobro.error);
           return;
         }
-
-        await imprimirReciboEnEstacion({
-          pedidoId: pidFinal,
-          mesaId: null,
-          destino: `[PARA LLEVAR] ${codigoLlevar} · ${quienRecibe}`,
-          entregaA: `${codigoLlevar} · Entregar a: ${quienRecibe}`,
-          mesero: c.nombreMeseroActual,
-          metodo: metodoPagoLlevar,
-          subtotal: subtotalRecibo,
-          propina: 0,
-          total: subtotalRecibo,
-          montoPagado:
-            metodoPagoLlevar === "mixto"
-              ? Number((efMixto + qrMixto).toFixed(2))
-              : subtotalRecibo,
-          cambio: 0,
-          nota:
-            metodoPagoLlevar === "mixto"
-              ? `Mixto: Efectivo Bs ${efMixto.toFixed(2)} + QR Bs ${qrMixto.toFixed(2)}`
-              : `Pago ${metodoPagoLlevar.toUpperCase()}`,
-          items: itemsRecibo,
-          soloRemoto: !esEstacionImpresionLocalActiva(),
-        }).catch(() => null);
       }
 
-      setUltimoEnvioHora(horaEnvio);
+      const hora = formatHoraBO(new Date(), true);
+      setUltimoEnvioHora(hora);
       setComandaBloqueada(true);
 
-      const actualizadas: Record<string, number> = { ...baseConocida };
+      const actualizadas: Record<string, number> = { ...cantidadesComandadas };
       for (const it of c.itemsMostrados) {
         actualizadas[it.id] = Number(it.cantidad || 1);
       }
       setCantidadesComandadas(actualizadas);
       setIdsInicialesBD(new Set(c.itemsMostrados.map((it) => it.id)));
-      if (pidFinal) {
-        guardarCantidadesComandadasPersistentes(pidFinal, actualizadas);
-      }
-=======
-      const hora = formatHoraBO(new Date(), true);
-      setUltimoEnvioHora(hora);
-      if (c.pedidoActual?.id) marcadoRef.current.add(c.pedidoActual.id);
+
+      if (pidFinal) marcadoRef.current.add(pidFinal);
       setEnviados((prev) => new Set([...prev, ...nuevos.map((x) => x.id)]));
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
 
       const unidades = nuevos.reduce((s, x) => s + Number(x.cantidad || 1), 0);
       notificar(

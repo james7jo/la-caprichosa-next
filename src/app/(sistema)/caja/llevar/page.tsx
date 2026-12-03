@@ -567,25 +567,7 @@ export default function CajaLlevarPage() {
             </div>
 
             {metodoPago === "qr" && (
-<<<<<<< HEAD
-              <div className="flex items-center gap-3 rounded-2xl border border-sky-400/30 bg-sky-950/20 p-3">
-                <img
-                  src="/qr-cobro.png"
-                  alt="QR de cobro"
-                  className="h-20 w-20 shrink-0 rounded-xl bg-white object-contain p-1"
-                />
-                <div className="text-xs text-sky-100">
-                  <p className="font-black">
-                    Monto QR: Bs {totalCobroConPropina.toFixed(2)}
-                  </p>
-                  <p className="text-[11px] text-sky-300/80">
-                    Confirma el cobro una vez verificado el pago.
-                  </p>
-                </div>
-              </div>
-=======
               <VisorQrCobro montoBs={totalCobroConPropina} />
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
             )}
 
             {metodoPago === "mixto" ? (

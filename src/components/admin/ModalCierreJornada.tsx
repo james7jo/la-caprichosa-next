@@ -1,24 +1,7 @@
 "use client";
 
-<<<<<<< HEAD
-import { useCallback, useEffect, useRef, useState } from "react";
-=======
-/**
- * MISMA lógica y MISMAS consultas que tu versión (cierres_caja, egresos,
- * filas "pendiente-bd-", insert/update, etc.). Solo cambió el diseño:
- *  - El modal se dibuja en un portal (document.body): ya no lo afecta ningún
- *    contenedor de la página (transform, overflow, z-index...) y siempre se ve entero.
- *  - Mientras está abierto se bloquea el scroll de la página; la rueda del mouse
- *    solo mueve el interior del modal (overscroll-contain).
- *  - En PC: personas en cuadrícula (2 columnas) + resumen general fijo a la derecha.
- *  - En celular/tablet: una sola columna, todo apilado.
- *  - Cabecera y pie siempre visibles; solo el centro hace scroll.
- */
-
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { createClient } from "@/lib/supabase/client";
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
 import { bs, formatHora } from "@/lib/reportes/utilidades";
 import {
   calcularEsperadoPersona,
@@ -58,6 +41,22 @@ function observacionFinal(motivo: string, dif: number | null): string {
   return "";
 }
 
+function nombreMetodo(metodo: string): string {
+  const m = metodo.toLowerCase();
+  if (m === "efectivo") return "Efectivo";
+  if (m === "qr") return "QR";
+  if (m === "mixto") return "Mixto";
+  return metodo.toUpperCase();
+}
+
+function nombreRol(rol?: string | null): string {
+  const r = String(rol || "").toLowerCase();
+  if (r === "admin") return "Administrador";
+  if (r === "cajero") return "Cajero";
+  if (r === "mesero") return "Mesero";
+  return rol || "Personal";
+}
+
 function agruparPorPedido(cobros: MetricaPersona["cobros"]) {
   const mapa = new Map<
     string,
@@ -86,8 +85,6 @@ function agruparPorPedido(cobros: MetricaPersona["cobros"]) {
   return Array.from(mapa.values());
 }
 
-<<<<<<< HEAD
-=======
 /* ------------------------------------------------------------------ */
 /* Piezas visuales                                                     */
 /* ------------------------------------------------------------------ */
@@ -249,7 +246,6 @@ function EtiquetaEstado({
 /* Componente                                                          */
 /* ------------------------------------------------------------------ */
 
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
 export function ModalCierreJornada({
   abierto,
   cajasTurno,
@@ -280,18 +276,13 @@ export function ModalCierreJornada({
   );
   const [errorLocal, setErrorLocal] = useState<string | null>(null);
   const [avisoIndividual, setAvisoIndividual] = useState<string | null>(null);
-
-<<<<<<< HEAD
-  const sincronizadoRef = useRef(false);
-=======
-  // Para dibujar el modal en document.body (portal) sin problemas de SSR
   const [montado, setMontado] = useState(false);
+
+  const sincronizadoRef = useRef(false);
+
   useEffect(() => {
     setMontado(true);
   }, []);
-
-  const sincronizadoEnSesionModalRef = useRef(false);
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
 
   useEffect(() => {
     if (!abierto) {
@@ -301,25 +292,11 @@ export function ModalCierreJornada({
     }
   }, [abierto]);
 
-  const refrescarDesglose = useCallback(async () => {
-    if (!abierto) return;
-    if (!sincronizadoRef.current) setCargandoPersonas(true);
-    setErrorLocal(null);
-
-<<<<<<< HEAD
-    try {
-      const data = await cargarDatosCierrePorPersona(cajasTurno);
-      setListaAuditables(data.listaAuditables);
-      setMetricasPorUsuario(data.metricasPorUsuario);
-      setPerfilesInfo(data.perfilesInfo);
-=======
-  // Bloquea el scroll de la página mientras el modal está abierto
   useEffect(() => {
     if (!abierto) return;
     const overflowPrevio = document.body.style.overflow;
     const paddingPrevio = document.body.style.paddingRight;
-    const anchoBarra =
-      window.innerWidth - document.documentElement.clientWidth;
+    const anchoBarra = window.innerWidth - document.documentElement.clientWidth;
     document.body.style.overflow = "hidden";
     if (anchoBarra > 0) document.body.style.paddingRight = `${anchoBarra}px`;
     return () => {
@@ -328,21 +305,22 @@ export function ModalCierreJornada({
     };
   }, [abierto]);
 
-  const cargarDesglosePorPersona = useCallback(
-    async (forzarSincronizacionInputs = false) => {
-      if (!abierto) return;
-      if (!sincronizadoEnSesionModalRef.current) {
-        setCargandoPersonas(true);
-      }
-      setErrorLocal(null);
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
+  const refrescarDesglose = useCallback(async () => {
+    if (!abierto) return;
+    if (!sincronizadoRef.current) setCargandoPersonas(true);
+    setErrorLocal(null);
+
+    try {
+      const data = await cargarDatosCierrePorPersona(cajasTurno);
+      setListaAuditables(data.listaAuditables);
+      setMetricasPorUsuario(data.metricasPorUsuario);
+      setPerfilesInfo(data.perfilesInfo);
 
       if (!sincronizadoRef.current) {
         const recInit: Record<string, string> = {};
         const obsInit: Record<string, string> = {};
         const entInit: Record<string, boolean> = {};
 
-<<<<<<< HEAD
         data.listaAuditables.forEach((c) => {
           const tieneGuardado =
             c.efectivoContado !== null && c.efectivoContado !== undefined;
@@ -350,217 +328,6 @@ export function ModalCierreJornada({
           obsInit[c.id] = c.observaciones ?? "";
           entInit[c.id] = Boolean(
             tieneGuardado || c.cerradoEn || c.estado === "cerrado",
-=======
-        const jornadaReferencia = cajasTurno[0]?.jornadaId ?? null;
-
-        const [
-          { data: cobrosRows },
-          { data: egresosRows },
-          { data: pedidosRows },
-          { data: mesasRows },
-          { data: perfilesRows },
-          { data: cajasBdRows },
-        ] = await Promise.all([
-          supabase
-            .from("cobros")
-            .select(
-              "id, pedido_id, mesero_id, registrado_por, metodo, monto, propina, created_at",
-            )
-            .gte("created_at", desde)
-            .order("created_at", { ascending: false }),
-          supabase
-            .from("egresos_caja")
-            .select("id, registrado_por, motivo, monto, created_at")
-            .gte("created_at", desde)
-            .order("created_at", { ascending: false }),
-          supabase
-            .from("pedidos")
-            .select("id, origen, mesa_id, mesero_id, cliente_nombre"),
-          supabase.from("mesas").select("id, numero, nombre"),
-          supabase.from("profiles").select("*"),
-          supabase
-            .from("cierres_caja")
-            .select(
-              "id, usuario_id, jornada_id, monto_inicial, abierto_en, cerrado_en, estado, efectivo_contado, diferencia, observaciones",
-            )
-            .gte("abierto_en", desde)
-            .order("abierto_en", { ascending: true }),
-        ]);
-
-        const mapaPerfiles = new Map(
-          (perfilesRows ?? []).map((p) => [String(p.id), p]),
-        );
-
-        const info: Record<string, InfoPerfil> = {};
-        (perfilesRows ?? []).forEach((p) => {
-          const foto = String(
-            p.avatar_url ??
-              p.foto_url ??
-              p.foto ??
-              p.imagen_url ??
-              p.url_foto ??
-              p.avatar ??
-              "",
-          ).trim();
-          info[String(p.id)] = {
-            username: p.username ? String(p.username) : null,
-            fotoUrl: /^(https?:|data:image|\/)/i.test(foto) ? foto : null,
-          };
-        });
-        setPerfilesInfo(info);
-
-        const mapaPedidos = new Map(
-          (pedidosRows ?? []).map((p) => [String(p.id), p]),
-        );
-        const mapaMesas = new Map(
-          (mesasRows ?? []).map((m) => [
-            String(m.id),
-            m.nombre || `Mesa ${m.numero}`,
-          ]),
-        );
-
-        const filasRealesBd: CajaPersonaItem[] = (cajasBdRows ?? [])
-          .filter(
-            (r) =>
-              !jornadaReferencia ||
-              !r.jornada_id ||
-              String(r.jornada_id) === String(jornadaReferencia),
-          )
-          .map((r) => {
-            const uid = String(r.usuario_id || "");
-            const prof = mapaPerfiles.get(uid);
-            return {
-              id: String(r.id),
-              usuarioId: uid,
-              nombre: prof?.nombre || prof?.username || "Usuario",
-              rol: String(prof?.rol || "mesero"),
-              jornadaId: r.jornada_id
-                ? String(r.jornada_id)
-                : jornadaReferencia,
-              montoInicial: Number(r.monto_inicial || 0),
-              abiertoEn: String(r.abierto_en || desde),
-              estado: String(r.estado || "abierto"),
-              cerradoEn: r.cerrado_en ? String(r.cerrado_en) : null,
-              efectivoContado:
-                r.efectivo_contado === null || r.efectivo_contado === undefined
-                  ? null
-                  : Number(r.efectivo_contado),
-              diferencia:
-                r.diferencia === null || r.diferencia === undefined
-                  ? null
-                  : Number(r.diferencia),
-              observaciones: r.observaciones ? String(r.observaciones) : null,
-            };
-          });
-
-        const baseLista: CajaPersonaItem[] =
-          filasRealesBd.length > 0 ? filasRealesBd : [...cajasTurno];
-
-        const idsYaIncluidos = new Set(baseLista.map((c) => c.usuarioId));
-        const usuariosConMovimiento = new Set<string>();
-
-        (cobrosRows ?? []).forEach((cb) => {
-          const resp = String(cb.mesero_id || cb.registrado_por || "");
-          if (resp) usuariosConMovimiento.add(resp);
-        });
-        (egresosRows ?? []).forEach((eg) => {
-          const resp = String(eg.registrado_por || "");
-          if (resp) usuariosConMovimiento.add(resp);
-        });
-
-        usuariosConMovimiento.forEach((uid) => {
-          if (!idsYaIncluidos.has(uid)) {
-            const prof = mapaPerfiles.get(uid);
-            baseLista.push({
-              id: `pendiente-bd-${uid}`,
-              usuarioId: uid,
-              nombre:
-                prof?.nombre || prof?.username || "Administrador / Usuario",
-              rol: String(prof?.rol || "admin"),
-              jornadaId: jornadaReferencia,
-              montoInicial: 0,
-              abiertoEn: desde,
-              estado: "abierto",
-              cerradoEn: null,
-              efectivoContado: null,
-              diferencia: null,
-              observaciones: null,
-            });
-            idsYaIncluidos.add(uid);
-          }
-        });
-
-        const acum: Record<string, MetricaPersona> = {};
-        baseLista.forEach((c) => {
-          acum[c.usuarioId] = {
-            efectivoCobrado: 0,
-            qrCobrado: 0,
-            totalCobrado: 0,
-            egresosPersona: 0,
-            totalConInicial: Number(c.montoInicial.toFixed(2)),
-            cobros: [],
-            egresos: [],
-          };
-        });
-
-        (cobrosRows ?? []).forEach((cb) => {
-          const responsableId = String(cb.mesero_id || cb.registrado_por || "");
-          if (!responsableId || !acum[responsableId]) return;
-
-          const monto = Number(cb.monto || 0);
-          const propina = Number(cb.propina || 0);
-          const metodoStr = String(cb.metodo || "efectivo").toLowerCase();
-          const clase = claseMetodo(metodoStr);
-
-          if (clase === "efectivo")
-            acum[responsableId].efectivoCobrado += monto;
-          else if (clase === "qr") acum[responsableId].qrCobrado += monto;
-
-          acum[responsableId].totalCobrado += monto;
-
-          const ped = cb.pedido_id
-            ? mapaPedidos.get(String(cb.pedido_id))
-            : null;
-          let etiqueta = "Cobro directo";
-          if (ped?.mesa_id && mapaMesas.has(String(ped.mesa_id))) {
-            etiqueta = mapaMesas.get(String(ped.mesa_id))!;
-          } else if (ped?.origen === "llevar") {
-            etiqueta = "Para llevar";
-          } else if (ped?.origen === "mostrador") {
-            etiqueta = "Mostrador";
-          }
-          if (ped?.cliente_nombre) {
-            etiqueta += ` · ${ped.cliente_nombre}`;
-          }
-
-          acum[responsableId].cobros.push({
-            id: String(cb.id),
-            pedidoId: cb.pedido_id ? String(cb.pedido_id) : null,
-            metodo: metodoStr.toUpperCase(),
-            monto,
-            propina,
-            hora: String(cb.created_at),
-            etiqueta,
-          });
-        });
-
-        (egresosRows ?? []).forEach((eg) => {
-          const respId = String(eg.registrado_por || "");
-          if (!respId || !acum[respId]) return;
-          const montoEg = Number(eg.monto || 0);
-          acum[respId].egresosPersona += montoEg;
-          acum[respId].egresos.push({
-            id: String(eg.id),
-            motivo: String(eg.motivo || "Egreso"),
-            monto: montoEg,
-            hora: String(eg.created_at),
-          });
-        });
-
-        baseLista.forEach((c) => {
-          const ef = Number(
-            (acum[c.usuarioId]?.efectivoCobrado ?? 0).toFixed(2),
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
           );
         });
 
@@ -586,7 +353,7 @@ export function ModalCierreJornada({
 
   if (!abierto || !montado) return null;
 
-  async function handleMarcarEntregado(cajaP: CajaPersonaItem) {
+  async function handleMarcarEntregadoPersona(cajaP: CajaPersonaItem) {
     const raw = (recibidoInput[cajaP.id] ?? "").trim();
     if (raw === "") {
       setErrorLocal(`Escribe cuánto entregó ${cajaP.nombre}.`);
@@ -617,7 +384,6 @@ export function ModalCierreJornada({
         obsTexto,
       });
 
-<<<<<<< HEAD
       setListaAuditables((prev) =>
         prev.map((item) =>
           item.id === cajaP.id
@@ -631,27 +397,6 @@ export function ModalCierreJornada({
             : item,
         ),
       );
-=======
-      if (cajaP.id.startsWith("pendiente-bd-")) {
-        const { data: insertada, error: insError } = await supabase
-          .from("cierres_caja")
-          .insert({
-            usuario_id: cajaP.usuarioId,
-            jornada_id: cajaP.jornadaId || generarUuid(),
-            tipo_cierre: "individual",
-            monto_inicial: Number(cajaP.montoInicial.toFixed(2)),
-            abierto_en: cajaP.abiertoEn || new Date().toISOString(),
-            abierto_por: user?.id ?? null,
-            cerrado_por: user?.id ?? null,
-            estado: "abierto",
-            efectivo_esperado: esperadoPersona,
-            efectivo_contado: contadoNum,
-            diferencia: difPersona,
-            observaciones: obsTexto || null,
-          })
-          .select("id")
-          .single();
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
 
       if (idReal !== cajaP.id) {
         setRecibidoInput((prev) => {
@@ -680,6 +425,10 @@ export function ModalCierreJornada({
     }
   }
 
+  const totalPersonas = listaAuditables.length;
+  const entregadas = listaAuditables.filter((c) =>
+    Boolean(entregadoIds[c.id]),
+  ).length;
   const personasSinMonto = listaAuditables.filter((c) => {
     const raw = (recibidoInput[c.id] ?? "").trim();
     if (raw === "") return true;
@@ -687,7 +436,8 @@ export function ModalCierreJornada({
     return Number.isNaN(num) || num < 0;
   }).length;
 
-  const cierreBloqueado =
+  const faltanEntregas = personasSinMonto > 0;
+  const cierreGeneralBloqueado =
     mesasPendientesCount > 0 || personasSinMonto > 0 || procesandoGeneral;
 
   async function handleConfirmarGeneral() {
@@ -722,11 +472,6 @@ export function ModalCierreJornada({
     });
   }
 
-<<<<<<< HEAD
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm sm:p-5"
-=======
   const mensajePie =
     mesasPendientesCount > 0
       ? `Hay ${mesasPendientesCount} ${
@@ -745,23 +490,11 @@ export function ModalCierreJornada({
   return createPortal(
     <div
       className="fixed inset-0 z-[100] flex items-end justify-center bg-black/80 backdrop-blur-sm sm:items-center sm:p-4"
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
       role="dialog"
       aria-modal="true"
+      aria-labelledby="titulo-cierre-jornada"
     >
-<<<<<<< HEAD
-      <div className="flex max-h-[92vh] w-full max-w-7xl flex-col overflow-hidden rounded-3xl border border-white/10 bg-stone-900 shadow-2xl">
-        <header className="flex items-center justify-between gap-4 border-b border-white/[0.08] px-6 py-4">
-          <div>
-            <h2 className="text-xl font-black text-white">Cierre de caja</h2>
-            <p className="text-xs text-stone-400">
-              Cuadrícula de entrega por persona, cierre de mesas y resumen del
-              turno.
-            </p>
-=======
-      {/* Alto fijo: cabecera y pie siempre visibles, solo el centro hace scroll */}
       <div className="flex h-[96dvh] w-full max-w-[1500px] flex-col overflow-hidden rounded-t-3xl border border-white/10 bg-stone-900 shadow-2xl sm:h-[92dvh] sm:rounded-3xl">
-        {/* ============ Cabecera ============ */}
         <header className="shrink-0 border-b border-white/[0.08] px-4 pb-3 pt-4 sm:px-6">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
@@ -800,78 +533,9 @@ export function ModalCierreJornada({
             <span className="shrink-0 text-xs font-bold tabular-nums text-stone-400">
               {Math.round(progreso)}%
             </span>
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
           </div>
-          <button
-            type="button"
-            onClick={onCerrarModal}
-            disabled={procesandoGeneral}
-            className="rounded-xl border border-white/15 px-4 py-2 text-xs font-bold text-stone-200 hover:bg-white/5 disabled:opacity-50"
-          >
-            Cerrar
-          </button>
         </header>
 
-<<<<<<< HEAD
-        <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
-          {avisoIndividual && (
-            <div className="rounded-2xl border border-emerald-400/40 bg-emerald-500/15 px-4 py-2.5 text-xs font-bold text-emerald-200">
-              {avisoIndividual}
-            </div>
-          )}
-          {errorLocal && (
-            <div className="rounded-2xl border border-rose-500/40 bg-rose-500/15 px-4 py-2.5 text-xs font-bold text-rose-200">
-              {errorLocal}
-            </div>
-          )}
-          {mesasPendientesCount > 0 && (
-            <div className="rounded-2xl border border-amber-400/40 bg-amber-400/10 px-4 py-2.5 text-xs font-bold text-amber-200">
-              Hay {mesasPendientesCount} mesa(s) ocupada(s) o sucia(s).
-            </div>
-          )}
-
-          {cargandoPersonas ? (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {[0, 1, 2, 3].map((n) => (
-                <div
-                  key={n}
-                  className="h-64 animate-pulse rounded-2xl bg-stone-950"
-                />
-              ))}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {listaAuditables.map((cajaP) => {
-                const metrica = metricasPorUsuario[cajaP.usuarioId];
-                const esperado = calcularEsperadoPersona(
-                  cajaP.montoInicial,
-                  metrica,
-                );
-                const rawRec = (recibidoInput[cajaP.id] ?? "").trim();
-                const numRec = rawRec === "" ? null : Number(rawRec);
-                const dif =
-                  numRec !== null && !Number.isNaN(numRec)
-                    ? Number((numRec - esperado).toFixed(2))
-                    : null;
-                const entregado = Boolean(entregadoIds[cajaP.id]);
-                const expandido = expandidoUsuarioId === cajaP.usuarioId;
-                const perfil = perfilesInfo[cajaP.usuarioId];
-                const ventas = agruparPorPedido(metrica?.cobros ?? []);
-                const totalMesasBs = ventas.reduce((s, v) => s + v.total, 0);
-
-                return (
-                  <article
-                    key={cajaP.id}
-                    className={`flex flex-col justify-between rounded-2xl border p-4 ${
-                      entregado
-                        ? "border-emerald-400/60 bg-emerald-950/25"
-                        : "border-white/10 bg-stone-950"
-                    }`}
-                  >
-                    <div className="space-y-3">
-                      <div className="flex items-start justify-between gap-2">
-=======
-        {/* ============ Centro (único con scroll) ============ */}
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
           <div className="space-y-3">
             {avisoIndividual && (
@@ -898,9 +562,7 @@ export function ModalCierreJornada({
             )}
           </div>
 
-          {/* En PC: personas a la izquierda (cuadrícula) y resumen fijo a la derecha */}
           <div className="mt-3 grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start xl:grid-cols-[minmax(0,1fr)_390px]">
-            {/* ---------- Personas ---------- */}
             <div>
               {cargandoPersonas ? (
                 <div className="grid gap-4 md:grid-cols-2">
@@ -930,7 +592,10 @@ export function ModalCierreJornada({
                       egresos: [],
                     };
 
-                    const aRendir = esperadoDe(cajaP.montoInicial, metrica);
+                    const aRendir = calcularEsperadoPersona(
+                      cajaP.montoInicial,
+                      metrica,
+                    );
 
                     const rawRec = (recibidoInput[cajaP.id] ?? "").trim();
                     const numRec = rawRec === "" ? null : Number(rawRec);
@@ -957,7 +622,6 @@ export function ModalCierreJornada({
                             : "border-white/10 bg-stone-950"
                         }`}
                       >
-                        {/* Persona + estado */}
                         <div className="flex items-center gap-3">
                           <Avatar
                             nombre={cajaP.nombre}
@@ -975,242 +639,10 @@ export function ModalCierreJornada({
                           <EtiquetaEstado entregado={estaEntregado} dif={dif} />
                         </div>
 
-                        {/* Botón para ver ventas */}
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
                         <button
                           type="button"
                           onClick={() =>
                             setExpandidoUsuarioId(
-<<<<<<< HEAD
-                              expandido ? null : cajaP.usuarioId,
-                            )
-                          }
-                          className="min-w-0 flex-1 text-left"
-                        >
-                          <p className="truncate text-sm font-black text-white">
-                            {cajaP.nombre}
-                          </p>
-                          <p className="truncate text-[11px] text-stone-400">
-                            {perfil?.username
-                              ? `@${perfil.username}`
-                              : cajaP.rol}
-                          </p>
-                          <span className="mt-1 inline-block text-[11px] font-bold text-amber-300">
-                            {expandido
-                              ? "Ocultar ventas ▲"
-                              : `Ver ventas (${ventas.length}) ▼`}
-                          </span>
-                        </button>
-                        <span
-                          className={`rounded-lg px-2 py-1 text-[10px] font-black uppercase ${
-                            entregado
-                              ? "bg-emerald-400 text-stone-950"
-                              : "bg-amber-400/15 text-amber-300"
-                          }`}
-                        >
-                          {entregado ? "Entregado" : "Pendiente"}
-                        </span>
-                      </div>
-
-                      <div className="rounded-xl bg-stone-900 px-3 py-2 text-xs">
-                        <div className="flex items-center justify-between">
-                          <span className="text-stone-400">
-                            Mesas/cuentas ({ventas.length})
-                          </span>
-                          <span className="font-bold tabular-nums text-emerald-300">
-                            {bs(totalMesasBs)}
-                          </span>
-                        </div>
-                        <p className="mt-1 truncate text-[11px] text-stone-400">
-                          {ventas.length > 0
-                            ? ventas.map((v) => v.etiqueta).join(" · ")
-                            : "Sin cobros registrados"}
-                        </p>
-                      </div>
-
-                      {expandido && (
-                        <div className="max-h-36 space-y-1.5 overflow-y-auto rounded-xl border border-white/10 bg-stone-900 p-2.5 text-[11px]">
-                          {ventas.map((v) => (
-                            <div
-                              key={v.id}
-                              className="flex items-center justify-between gap-2 border-b border-white/[0.06] pb-1 last:border-0"
-                            >
-                              <span className="truncate text-stone-200">
-                                {v.etiqueta} ({formatHora(v.hora)}) ·{" "}
-                                {v.partes
-                                  .map((p) => `${p.metodo} ${bs(p.monto)}`)
-                                  .join(" + ")}
-                              </span>
-                              <span className="font-bold tabular-nums text-emerald-300">
-                                {bs(v.total)}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      <div className="rounded-xl bg-stone-900 px-3 py-2.5">
-                        <div className="flex items-baseline justify-between">
-                          <span className="text-xs text-stone-400">
-                            A rendir
-                          </span>
-                          <span className="text-xl font-black tabular-nums text-amber-300">
-                            {bs(esperado)}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-[11px] text-stone-400">
-                          Ini: {bs(cajaP.montoInicial)} · Ef:{" "}
-                          {bs(metrica?.efectivoCobrado ?? 0)} · Egr: −
-                          {bs(metrica?.egresosPersona ?? 0)}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="mt-3 space-y-2">
-                      <div className="flex items-center justify-between text-xs">
-                        <label
-                          htmlFor={`rec-${cajaP.id}`}
-                          className="font-bold text-stone-300"
-                        >
-                          Recibido (Bs)
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setRecibidoInput((prev) => ({
-                              ...prev,
-                              [cajaP.id]: String(esperado),
-                            }));
-                            setEntregadoIds((prev) => ({
-                              ...prev,
-                              [cajaP.id]: false,
-                            }));
-                          }}
-                          className="text-[11px] font-bold text-amber-300 hover:underline"
-                        >
-                          Exacto ({bs(esperado)})
-                        </button>
-                      </div>
-                      <input
-                        id={`rec-${cajaP.id}`}
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={recibidoInput[cajaP.id] ?? ""}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setRecibidoInput((prev) => ({
-                            ...prev,
-                            [cajaP.id]: val,
-                          }));
-                          setEntregadoIds((prev) => ({
-                            ...prev,
-                            [cajaP.id]: false,
-                          }));
-                        }}
-                        placeholder="0.00"
-                        className="h-10 w-full rounded-xl border border-white/15 bg-stone-900 px-3 text-right text-sm font-black tabular-nums text-white"
-                      />
-
-                      {dif !== null && Math.abs(dif) >= 0.005 && (
-                        <div className="space-y-1.5 rounded-xl border border-rose-400/35 bg-rose-500/10 p-2 text-[11px]">
-                          <p className="font-bold text-rose-200">
-                            Diferencia: {dif >= 0 ? "+" : ""}
-                            {bs(dif)}
-                          </p>
-                          {dif < 0 && (
-                            <input
-                              type="text"
-                              value={obsInput[cajaP.id] ?? ""}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setObsInput((prev) => ({
-                                  ...prev,
-                                  [cajaP.id]: val,
-                                }));
-                                setEntregadoIds((prev) => ({
-                                  ...prev,
-                                  [cajaP.id]: false,
-                                }));
-                              }}
-                              placeholder={MOTIVO_FALTANTE_DEFECTO}
-                              className="h-8 w-full rounded-lg border border-white/15 bg-stone-900 px-2 text-xs text-white"
-                            />
-                          )}
-                        </div>
-                      )}
-
-                      <button
-                        type="button"
-                        disabled={guardandoCajaId === cajaP.id}
-                        onClick={() => void handleMarcarEntregado(cajaP)}
-                        className={`h-10 w-full rounded-xl text-xs font-black transition disabled:opacity-50 ${
-                          entregado
-                            ? "border border-emerald-400/50 bg-emerald-500/20 text-emerald-200"
-                            : "bg-emerald-400 text-stone-950 hover:bg-emerald-300"
-                        }`}
-                      >
-                        {guardandoCajaId === cajaP.id
-                          ? "Guardando..."
-                          : entregado
-                            ? "Entregado ✓"
-                            : "Entregado"}
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
-
-          {!cargandoResumen && resumenGeneral && (
-            <section className="grid grid-cols-1 gap-3 rounded-2xl border border-white/10 bg-stone-950 p-4 text-xs sm:grid-cols-2 lg:grid-cols-4">
-              <div className="rounded-xl bg-stone-900 p-3">
-                <p className="text-stone-400">Efectivo esperado</p>
-                <p className="mt-1 text-lg font-black tabular-nums text-emerald-300">
-                  {bs(resumenGeneral.efectivoEnCaja)}
-                </p>
-              </div>
-              <div className="rounded-xl bg-stone-900 p-3">
-                <p className="text-stone-400">Total QR</p>
-                <p className="mt-1 text-lg font-black tabular-nums text-sky-300">
-                  {bs(resumenGeneral.totalQr)}
-                </p>
-              </div>
-              <div className="rounded-xl bg-stone-900 p-3">
-                <p className="text-stone-400">Churrasquería</p>
-                <p className="mt-1 text-lg font-black tabular-nums text-amber-300">
-                  {bs(resumenGeneral.churrasqueriaBs)}
-                </p>
-              </div>
-              <div className="rounded-xl bg-stone-900 p-3">
-                <p className="text-stone-400">Hamburguesería</p>
-                <p className="mt-1 text-lg font-black tabular-nums text-orange-300">
-                  {bs(resumenGeneral.hamburgueseriaBs)}
-                </p>
-              </div>
-            </section>
-          )}
-        </div>
-
-        <footer className="flex items-center justify-end gap-3 border-t border-white/[0.08] px-6 py-4">
-          <button
-            type="button"
-            onClick={onCerrarModal}
-            disabled={procesandoGeneral}
-            className="rounded-xl border border-white/15 px-5 py-2.5 text-xs font-bold text-stone-200 hover:bg-white/5 disabled:opacity-50"
-          >
-            Cancelar
-          </button>
-          <button
-            type="button"
-            disabled={cierreBloqueado}
-            onClick={() => void handleConfirmarGeneral()}
-            className="rounded-xl bg-rose-500 px-6 py-2.5 text-xs font-black text-white hover:bg-rose-400 disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            {procesandoGeneral ? "Cerrando..." : "Confirmar cierre general"}
-          </button>
-=======
                               estaExpandido ? null : cajaP.usuarioId,
                             )
                           }
@@ -1223,7 +655,6 @@ export function ModalCierreJornada({
                           <Chevron abierto={estaExpandido} />
                         </button>
 
-                        {/* Desglose desplegable */}
                         {estaExpandido && (
                           <div className="space-y-3 rounded-2xl border border-white/10 bg-stone-900 p-3">
                             {ventas.length === 0 &&
@@ -1301,7 +732,6 @@ export function ModalCierreJornada({
                           </div>
                         )}
 
-                        {/* A rendir */}
                         <div className="rounded-2xl bg-stone-900 p-3.5">
                           <p className="text-sm font-semibold text-stone-300">
                             Debe entregar (a rendir)
@@ -1341,7 +771,6 @@ export function ModalCierreJornada({
                           </p>
                         </div>
 
-                        {/* Dinero entregado */}
                         <div className="flex flex-1 flex-col justify-between gap-3 rounded-2xl border border-white/[0.06] bg-stone-900/60 p-3.5">
                           <div>
                             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1390,7 +819,10 @@ export function ModalCierreJornada({
                               placeholder="0.00"
                               onWheel={(e) => e.currentTarget.blur()}
                               onKeyDown={(e) => {
-                                if (e.key === "ArrowUp" || e.key === "ArrowDown")
+                                if (
+                                  e.key === "ArrowUp" ||
+                                  e.key === "ArrowDown"
+                                )
                                   e.preventDefault();
                               }}
                               className="mt-2 h-12 w-full rounded-2xl border-2 border-amber-400/50 bg-stone-950 px-4 text-right text-2xl font-black tabular-nums text-white [appearance:textfield] placeholder:font-normal placeholder:text-stone-600 focus-visible:border-amber-300 focus-visible:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
@@ -1433,8 +865,8 @@ export function ModalCierreJornada({
                                       Excedente de {bs(dif)}
                                     </p>
                                     <p className="text-xs text-stone-300">
-                                      Entregó más de lo esperado. Se guarda
-                                      como excedente.
+                                      Entregó más de lo esperado. Se guarda como
+                                      excedente.
                                     </p>
                                   </div>
                                 )}
@@ -1478,7 +910,6 @@ export function ModalCierreJornada({
               )}
             </div>
 
-            {/* ---------- Resumen general (fijo a la derecha en PC) ---------- */}
             <aside className="min-w-0 space-y-3 rounded-3xl border-2 border-white/10 bg-stone-950 p-4 lg:sticky lg:top-0">
               <h3 className="text-lg font-black text-white">
                 Resumen general del turno
@@ -1573,7 +1004,6 @@ export function ModalCierreJornada({
           </div>
         </div>
 
-        {/* ============ Pie fijo ============ */}
         <footer className="flex shrink-0 flex-col gap-3 border-t border-white/[0.08] bg-stone-900 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <p
             className={`text-sm font-semibold ${
@@ -1600,7 +1030,6 @@ export function ModalCierreJornada({
               {procesandoGeneral ? "Cerrando…" : "Confirmar cierre general"}
             </button>
           </div>
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
         </footer>
       </div>
     </div>,

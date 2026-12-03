@@ -79,7 +79,6 @@ function detectarSiEsLlevar(
   return t.includes("llevar") || /\bll-\d+\b/i.test(textoDestino);
 }
 
-<<<<<<< HEAD
 function detectarSiEsReserva(
   textoDestino: string,
   notas?: string | null,
@@ -100,7 +99,8 @@ function claveVentanaEnvio(iso?: string | null): string {
   const ms = new Date(iso).getTime();
   if (!Number.isFinite(ms)) return "sin-hora";
   return String(Math.floor(ms / 20_000));
-=======
+}
+
 function fusionarComandasMismaTanda(lista: ComandaDia[]): ComandaDia[] {
   const ordenadas = [...lista].sort((a, b) => a.createdAtMs - b.createdAtMs);
   const resultado: ComandaDia[] = [];
@@ -149,6 +149,7 @@ function fusionarComandasMismaTanda(lista: ComandaDia[]): ComandaDia[] {
       const maxMs = Math.max(base.createdAtMs, actual.createdAtMs);
       resultado[idxExistente] = {
         ...base,
+        esReserva: Boolean(base.esReserva || actual.esReserva),
         createdAtMs: maxMs,
         horaEnvio: formatearHoraBolivia(new Date(maxMs)),
         items: itemsCombinados,
@@ -157,7 +158,6 @@ function fusionarComandasMismaTanda(lista: ComandaDia[]): ComandaDia[] {
   }
 
   return resultado.sort((a, b) => b.createdAtMs - a.createdAtMs);
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
 }
 
 export default function EstacionImpresionPage() {
@@ -262,6 +262,7 @@ export default function EstacionImpresionPage() {
           notas: string | null;
           horaPedido: string;
           creadoMs: number;
+          creadoIso: string | null;
           recienPedido: boolean;
         }[]
       >();
@@ -279,11 +280,8 @@ export default function EstacionImpresionPage() {
         });
         reciboItemsPorPedido.set(d.pedido_id, listaRec);
 
-        const creadoMs = d.created_at
-          ? new Date(d.created_at).getTime()
-          : p.created_at
-            ? new Date(p.created_at).getTime()
-            : Date.now();
+        const creadoIso = d.created_at ?? p.created_at ?? null;
+        const creadoMs = creadoIso ? new Date(creadoIso).getTime() : Date.now();
         const horaItem = formatearHoraBolivia(new Date(creadoMs));
 
         const listaDet = detallesPorPedido.get(d.pedido_id) ?? [];
@@ -294,6 +292,7 @@ export default function EstacionImpresionPage() {
           notas: d.notas_item ?? null,
           horaPedido: horaItem,
           creadoMs,
+          creadoIso,
           recienPedido: false,
         });
         detallesPorPedido.set(d.pedido_id, listaDet);
@@ -309,6 +308,7 @@ export default function EstacionImpresionPage() {
         const gruposTanda: {
           inicioMs: number;
           finMs: number;
+          ventanaClave: string;
           items: ItemParaCocina[];
         }[] = [];
 
@@ -321,6 +321,7 @@ export default function EstacionImpresionPage() {
             gruposTanda.push({
               inicioMs: item.creadoMs,
               finMs: item.creadoMs,
+              ventanaClave: claveVentanaEnvio(item.creadoIso),
               items: [
                 {
                   id: item.id,
@@ -348,57 +349,10 @@ export default function EstacionImpresionPage() {
         const nombreMesa = p.mesa_id
           ? mapaMesas.get(p.mesa_id) || "Mesa"
           : null;
-<<<<<<< HEAD
-
-        const tieneItemLlevar = grp.items.some((it) =>
-          String(it.notas || "")
-            .toLowerCase()
-            .includes("para llevar"),
-        );
-
-        const esLlevar =
-          p.origen === "llevar" ||
-          (!p.mesa_id && p.origen !== "reserva") ||
-          tieneItemLlevar;
-        const esReserva = detectarSiEsReserva(
-          nombreMesa || p.cliente_nombre || "",
-          p.notas,
-          grp.items,
-        );
-
-        let destino = "Mesa";
-        if (esReserva && nombreMesa) {
-          destino = `RESERVA · ${nombreMesa}${p.cliente_nombre && p.cliente_nombre !== "Reserva" ? ` (${p.cliente_nombre})` : ""}`;
-        } else if (esReserva) {
-          destino = `RESERVA · ${p.cliente_nombre || "Para recoger"}`;
-        } else if (nombreMesa && tieneItemLlevar) {
-          destino = `${nombreMesa} · Para llevar${p.cliente_nombre ? ` (${p.cliente_nombre})` : ""}`;
-        } else if (esLlevar) {
-          destino = p.cliente_nombre || "Para llevar";
-        } else if (nombreMesa) {
-          destino = nombreMesa;
-        }
-
-=======
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
         const mesero = p.mesero_id
           ? mapaMeseros.get(p.mesero_id) || "Personal"
           : "Personal";
 
-<<<<<<< HEAD
-        construidas.push({
-          id: `bd-${claveGrupo}`,
-          pedidoId: p.id,
-          mesaId: p.mesa_id ?? null,
-          esLlevar,
-          esReserva,
-          destino,
-          mesero,
-          horaEnvio,
-          createdAtMs: grp.createdAtMs,
-          tipo: "NUEVA_COMANDA",
-          items: grp.items,
-=======
         gruposTanda.forEach((grp, idx) => {
           const tieneItemLlevar = grp.items.some((it) =>
             String(it.notas || "")
@@ -406,10 +360,21 @@ export default function EstacionImpresionPage() {
               .includes("para llevar"),
           );
           const esLlevar =
-            p.origen === "llevar" || !p.mesa_id || tieneItemLlevar;
+            p.origen === "llevar" ||
+            (!p.mesa_id && p.origen !== "reserva") ||
+            tieneItemLlevar;
+          const esReserva = detectarSiEsReserva(
+            nombreMesa || p.cliente_nombre || "",
+            p.notas,
+            grp.items,
+          );
 
           let destino = "Mesa";
-          if (nombreMesa && tieneItemLlevar) {
+          if (esReserva && nombreMesa) {
+            destino = `RESERVA · ${nombreMesa}${p.cliente_nombre && p.cliente_nombre !== "Reserva" ? ` (${p.cliente_nombre})` : ""}`;
+          } else if (esReserva) {
+            destino = `RESERVA · ${p.cliente_nombre || "Para recoger"}`;
+          } else if (nombreMesa && tieneItemLlevar) {
             destino = `${nombreMesa} · Para llevar${p.cliente_nombre ? ` (${p.cliente_nombre})` : ""}`;
           } else if (esLlevar) {
             destino = p.cliente_nombre || "Para llevar";
@@ -418,10 +383,11 @@ export default function EstacionImpresionPage() {
           }
 
           construidas.push({
-            id: `bd-${pid}-${idx}-${grp.inicioMs}`,
+            id: `bd-${pid}-${idx}-${grp.ventanaClave}-${grp.inicioMs}`,
             pedidoId: p.id,
             mesaId: p.mesa_id ?? null,
             esLlevar,
+            esReserva,
             destino,
             mesero,
             horaEnvio: formatearHoraBolivia(new Date(grp.finMs)),
@@ -429,7 +395,6 @@ export default function EstacionImpresionPage() {
             tipo: "NUEVA_COMANDA",
             items: grp.items,
           });
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
         });
       }
 
@@ -684,13 +649,6 @@ export default function EstacionImpresionPage() {
           fusionarComandasMismaTanda([nuevaEntrada!, ...prev]),
         );
 
-<<<<<<< HEAD
-        if (activa && !esReciboConRelevo) {
-          await ejecutarImpresionComanda(nuevaEntrada);
-        }
-
-=======
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
         if (evento.tipo !== "RECIBO_COBRO") {
           setTimeout(() => {
             void cargarComandasHoyDesdeBD();
@@ -735,15 +693,9 @@ export default function EstacionImpresionPage() {
               Estación de impresión en tiempo real
             </h1>
             <p className="text-xs text-stone-400">
-<<<<<<< HEAD
-              {activa
-                ? "Activa en este equipo: imprime automáticamente al llegar comandas, reservas, recibos normales o anulaciones de hoy."
-                : "Apagada: muestra todas las comandas, reservas y recibos de hoy en tiempo real y puedes imprimir cualquiera con su botón."}
-=======
               Recepción en vivo en caja: todas las comandas, anulaciones y
               recibos de hoy aparecen aquí ordenados para imprimir manualmente
               desde cada tarjeta.
->>>>>>> 7efc8b8981866ec6a473c21a77ce757b8ae1f1a5
             </p>
           </div>
         </div>
