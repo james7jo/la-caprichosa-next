@@ -102,6 +102,7 @@ const EMPTY_ITEMS: ItemPedidoComanda[] = [];
 const EMPTY_BORRADOR: Borrador = {};
 const CLAVE_VISTA = "comanda-vista";
 const MINIATURAS_SUPABASE = false;
+const QR_IMAGEN_SRC = "/qr-cobro.png";
 
 function urlMini(url: string, ancho: number) {
   if (!MINIATURAS_SUPABASE) return url;
@@ -138,6 +139,47 @@ function obtenerCodigoLlevarDelDia(pedidosHoy: PedidoComanda[]) {
   });
 
   return `LL-${String(llevarHoy.length + 1).padStart(2, "0")}`;
+}
+
+function VisorQrCobro({
+  montoBs,
+  compacto = false,
+}: {
+  montoBs: number;
+  compacto?: boolean;
+}) {
+  const [sinImagen, setSinImagen] = useState(false);
+
+  return (
+    <div className="space-y-1.5 rounded-xl border border-sky-400/35 bg-stone-950 p-2.5 text-center">
+      <div className="flex items-center justify-between text-[11px]">
+        <span className="font-bold text-sky-300">QR para escanear</span>
+        <span className="font-black tabular-nums text-emerald-300">
+          {fmtBs(montoBs)}
+        </span>
+      </div>
+
+      <div
+        className={`mx-auto flex items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-white p-1.5 ${
+          compacto ? "h-32 w-32" : "h-40 w-40"
+        }`}
+      >
+        {sinImagen ? (
+          <p className="px-2 text-[10px] font-bold text-stone-800">
+            Falta public/qr-cobro.png
+          </p>
+        ) : (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={QR_IMAGEN_SRC}
+            alt={`Código QR por ${fmtBs(montoBs)}`}
+            onError={() => setSinImagen(true)}
+            className="h-full w-full object-contain"
+          />
+        )}
+      </div>
+    </div>
+  );
 }
 
 export function ModalMenuComanda({
@@ -431,6 +473,7 @@ export function ModalMenuComanda({
     .filter((l) => l.nuevo)
     .reduce((s, l) => s + l.subtotal, 0);
   const totalAcumulado = totalGuardado + totalBorrador;
+  const mixtoQrNum = Math.max(0, Number(mixtoQrLlevar) || 0);
 
   const etiquetaGrupo =
     mesaCabeza && mesasUnidasACabeza.length > 0
@@ -1171,7 +1214,7 @@ export function ModalMenuComanda({
           <aside
             className={`${
               verPedido ? "flex" : "hidden"
-            } absolute inset-0 z-20 flex-col bg-stone-900 lg:static lg:z-auto lg:flex lg:w-[320px] lg:shrink-0 lg:border-l lg:border-white/[0.07]`}
+            } absolute inset-0 z-20 flex-col overflow-y-auto bg-stone-900 lg:static lg:z-auto lg:flex lg:w-[320px] lg:shrink-0 lg:border-l lg:border-white/[0.07]`}
           >
             {esLlevar && (
               <div className="shrink-0 space-y-2 border-b border-white/[0.08] bg-stone-950/80 p-2.5">
@@ -1217,6 +1260,16 @@ export function ModalMenuComanda({
                       className="h-8 w-full rounded-lg border border-white/10 bg-stone-900 px-2.5 text-xs text-white placeholder:text-stone-500"
                     />
                   </div>
+                )}
+
+                {(metodoPagoLlevar === "qr" ||
+                  (metodoPagoLlevar === "mixto" && mixtoQrNum > 0)) && (
+                  <VisorQrCobro
+                    montoBs={
+                      metodoPagoLlevar === "mixto" ? mixtoQrNum : totalAcumulado
+                    }
+                    compacto={metodoPagoLlevar === "mixto"}
+                  />
                 )}
               </div>
             )}
@@ -1310,7 +1363,7 @@ export function ModalMenuComanda({
                   onClick={descartarYSalir}
                   className="h-10 rounded-xl border border-rose-400/40 bg-rose-500/10 text-xs font-bold text-rose-200 active:scale-[0.98]"
                 >
-                  Descartar y salir
+                  Descartar y salir...
                 </button>
               </div>
             </div>
