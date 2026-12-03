@@ -9,7 +9,10 @@ import {
 } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
-import { cobrarCuentaEnCaja } from "@/actions/caja.actions";
+import {
+  cobrarCuentaEnCaja,
+  type PartePagoMixtoInput,
+} from "@/actions/caja.actions";
 import {
   ModalMenuComanda,
   type CategoriaComanda,
@@ -48,6 +51,7 @@ export default function CajaLlevarPage() {
   const [pedidos, setPedidos] = useState<PedidoComanda[]>([]);
   const [mesas, setMesas] = useState<MesaComandaActiva[]>([]);
   const [meseros, setMeseros] = useState<MeseroOpcion[]>([]);
+  const [usuarioActualId, setUsuarioActualId] = useState<string>("");
   const [marcandoId, setMarcandoId] = useState<string | null>(null);
   const [aviso, setAviso] = useState<{
     tipo: "ok" | "error" | "alerta";
@@ -61,11 +65,15 @@ export default function CajaLlevarPage() {
   const [montoPagadoInput, setMontoPagadoInput] = useState("");
   const [mixtoEfectivoInput, setMixtoEfectivoInput] = useState("");
   const [mixtoQrInput, setMixtoQrInput] = useState("");
+  const [asumeRelevoCobro, setAsumeRelevoCobro] = useState(false);
   const [isPendingCobro, startTransitionCobro] = useTransition();
 
   const cargarTodo = useCallback(async () => {
     const supabase = createClient();
     const [
+      {
+        data: { user },
+      },
       { data: cats },
       { data: prods },
       { data: peds },
@@ -73,6 +81,7 @@ export default function CajaLlevarPage() {
       { data: ms },
       { data: profs },
     ] = await Promise.all([
+      supabase.auth.getUser(),
       supabase
         .from("menu_categorias")
         .select("id, nombre, emoji, label")
@@ -103,6 +112,10 @@ export default function CajaLlevarPage() {
         .order("numero", { ascending: true }),
       supabase.from("profiles").select("id, nombre"),
     ]);
+
+    if (user?.id) {
+      setUsuarioActualId(user.id);
+    }
 
     const porPedido = new Map<string, PedidoComanda["items"]>();
     for (const d of dets ?? []) {
@@ -150,6 +163,27 @@ export default function CajaLlevarPage() {
     });
   }, [pedidos]);
 
+  const nombreCobradorLogueado = useMemo(() => {
+    if (!usuarioActualId) return "Usuario en sesión";
+    return (
+      meseros.find((m) => m.id === usuarioActualId)?.nombre ||
+      "Usuario en sesión"
+    );
+  }, [meseros, usuarioActualId]);
+
+  const nombreAtendioPedido = useMemo(() => {
+    if (!pedidoCobrar?.mesero_id) return "Otro usuario";
+    return (
+      meseros.find((m) => m.id === pedidoCobrar.mesero_id)?.nombre ||
+      "Otro usuario"
+    );
+  }, [meseros, pedidoCobrar]);
+
+  const esRelevoCobro = useMemo(() => {
+    if (!pedidoCobrar?.mesero_id || !usuarioActualId) return false;
+    return pedidoCobrar.mesero_id !== usuarioActualId;
+  }, [pedidoCobrar, usuarioActualId]);
+
   function abrirModalCobroLlevar(ped: PedidoComanda) {
     const totalBase = Number(ped.total || 0);
     setMetodoPago("efectivo");
@@ -157,6 +191,7 @@ export default function CajaLlevarPage() {
     setMontoPagadoInput(totalBase > 0 ? totalBase.toFixed(2) : "");
     setMixtoEfectivoInput("");
     setMixtoQrInput("");
+    setAsumeRelevoCobro(false);
     setPedidoCobrar(ped);
   }
 
@@ -215,6 +250,14 @@ export default function CajaLlevarPage() {
     if (!pedidoCobrar) return;
     setAviso(null);
 
+    if (esRelevoCobro && !asumeRelevoCobro) {
+      setAviso({
+        tipo: "error",
+        texto: `Este pedido lo atendió ${nombreAtendioPedido}. Marca el cuadrito para asumir el cobro.`,
+      });
+      return;
+    }
+
     if (
       metodoPago === "efectivo" &&
       montoPagadoInput.trim() !== "" &&
@@ -241,78 +284,42 @@ export default function CajaLlevarPage() {
     const nombreCliente = pedidoCobrar.cliente_nombre || "Para llevar";
     const metodoActual = metodoPago;
     const propinaActual = propinaNum;
-    const efActual = mixtoEfNum;
-    const qrActual = mixtoQrNum;
-    const meseroIdActual = pedidoCobrar.mesero_id || null;
+    const efActual = Number(mixtoEfNum.toFixed(2));
+    const qrActual = Number(mixtoQrNum.toFixed(2));
+    const cobradorIdActual = usuarioActualId || undefined;
+    const relevoConfirmado = esRelevoCobro ? asumeRelevoCobro : false;
+
+    const partesMixtasEnvio: PartePagoMixtoInput[] = [];
+    if (metodoActual === "mixto") {
+      if (efActual > 0) {
+        partesMixtasEnvio.push({ metodo: "efectivo", monto: efActual });
+      }
+      if (qrActual > 0) {
+        partesMixtasEnvio.push({ metodo: "qr", monto: qrActual });
+      }
+    }
 
     setPedidoCobrar(null);
 
     startTransitionCobro(async () => {
-      if (metodoActual === "mixto") {
-        const check = await cobrarCuentaEnCaja({
-          pedidoId: idPedido,
-          metodo: "efectivo",
-          propina: 0,
-        });
-        if (check?.error) {
-          setAviso({ tipo: "error", texto: check.error });
-          await cargarTodo();
-          return;
-        }
+      const res = await cobrarCuentaEnCaja({
+        pedidoId: idPedido,
+        metodo: metodoActual,
+        partesMixtas: metodoActual === "mixto" ? partesMixtasEnvio : undefined,
+        propina: propinaActual,
+        cobradorId: cobradorIdActual,
+        asumeResponsabilidadRelevo: relevoConfirmado,
+      });
 
-        const supabase = createClient();
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
-        const cobradorId = user?.id ?? null;
-
-        await supabase.from("cobros").delete().eq("pedido_id", idPedido);
-        const { error: mixErr } = await supabase.from("cobros").insert([
-          {
-            pedido_id: idPedido,
-            mesero_id: meseroIdActual,
-            registrado_por: cobradorId,
-            metodo: "efectivo",
-            monto: efActual,
-            propina: propinaActual,
-            validado_en_caja: true,
-            validado_por: cobradorId,
-            validado_en: new Date().toISOString(),
-          },
-          {
-            pedido_id: idPedido,
-            mesero_id: meseroIdActual,
-            registrado_por: cobradorId,
-            metodo: "qr",
-            monto: qrActual,
-            propina: 0,
-            validado_en_caja: true,
-            validado_por: cobradorId,
-            validado_en: new Date().toISOString(),
-          },
-        ]);
-
-        if (mixErr) {
-          setAviso({ tipo: "error", texto: mixErr.message });
-          await cargarTodo();
-          return;
-        }
-      } else {
-        const res = await cobrarCuentaEnCaja({
-          pedidoId: idPedido,
-          metodo: metodoActual,
-          propina: propinaActual,
-        });
-        if (res?.error) {
-          setAviso({ tipo: "error", texto: res.error });
-          await cargarTodo();
-          return;
-        }
+      if (res?.error) {
+        setAviso({ tipo: "error", texto: res.error });
+        await cargarTodo();
+        return;
       }
 
       setAviso({
         tipo: "ok",
-        texto: `Cobrado (${metodoActual.toUpperCase()}) · ${nombreCliente}.`,
+        texto: `Cobrado (${metodoActual.toUpperCase()}) · ${nombreCliente} · Responsable: ${nombreCobradorLogueado}.`,
       });
       await cargarTodo();
       router.refresh();
@@ -328,7 +335,8 @@ export default function CajaLlevarPage() {
           </h1>
           <p className="text-xs text-stone-400">
             Cobra directo pedidos para llevar, marca entregas o registra uno
-            nuevo.
+            nuevo · Sesión:{" "}
+            <strong className="text-stone-200">{nombreCobradorLogueado}</strong>
           </p>
         </div>
 
@@ -461,6 +469,10 @@ export default function CajaLlevarPage() {
                     Bs {totalCobroConPropina.toFixed(2)}
                   </strong>
                 </p>
+                <p className="mt-0.5 text-[11px] text-amber-300">
+                  Responsable de cobro:{" "}
+                  <strong>{nombreCobradorLogueado}</strong>
+                </p>
               </div>
               <button
                 type="button"
@@ -470,6 +482,21 @@ export default function CajaLlevarPage() {
                 ✕
               </button>
             </div>
+
+            {esRelevoCobro && (
+              <label className="flex cursor-pointer items-center gap-2.5 rounded-2xl border border-amber-400/35 bg-amber-950/25 p-3 text-xs text-amber-100">
+                <input
+                  type="checkbox"
+                  checked={asumeRelevoCobro}
+                  onChange={(e) => setAsumeRelevoCobro(e.target.checked)}
+                  className="h-4 w-4 rounded accent-amber-400"
+                />
+                <span>
+                  Asumo el cobro de este pedido que atendió{" "}
+                  <strong>{nombreAtendioPedido}</strong>.
+                </span>
+              </label>
+            )}
 
             <div className="grid grid-cols-3 gap-2">
               {(["efectivo", "qr", "mixto"] as const).map((m) => (
@@ -491,6 +518,24 @@ export default function CajaLlevarPage() {
                 </button>
               ))}
             </div>
+
+            {metodoPago === "qr" && (
+              <div className="flex items-center gap-3 rounded-2xl border border-sky-400/30 bg-sky-950/20 p-3">
+                <img
+                  src="/qr-cobro.png"
+                  alt="QR de cobro"
+                  className="h-20 w-20 shrink-0 rounded-xl bg-white object-contain p-1"
+                />
+                <div className="text-xs text-sky-100">
+                  <p className="font-black">
+                    Monto QR: Bs {totalCobroConPropina.toFixed(2)}
+                  </p>
+                  <p className="text-[11px] text-sky-300/80">
+                    Confirma el cobro una vez verificado el pago.
+                  </p>
+                </div>
+              </div>
+            )}
 
             {metodoPago === "mixto" ? (
               <div className="grid grid-cols-2 gap-2.5 rounded-2xl border border-white/10 bg-stone-950 p-3">

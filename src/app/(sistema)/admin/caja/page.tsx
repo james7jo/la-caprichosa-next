@@ -6,6 +6,7 @@ import { createClient } from "@/lib/supabase/client";
 import {
   cobrarCuentaEnCaja,
   registrarEgresoCaja,
+  type PartePagoMixtoInput,
 } from "@/actions/caja.actions";
 
 type MesaCaja = {
@@ -361,19 +362,28 @@ export default function CajaPage() {
     }
 
     const pedidoIdActual = pedidoModal.id;
-    const cabezaIdActual = mesaCabezaModal.id;
     const meseroIdActual =
       pedidoModal.mesero_id || mesaCabezaModal.mesero_actual_id || null;
     const nombreCobrado = etiquetaMesaModal;
     const metodoActual = metodoPago;
     const propinaActual = propinaModalNum;
-    const efActual = mixtoEfectivoNum;
-    const qrActual = mixtoQrNum;
+    const efActual = Number(mixtoEfectivoNum.toFixed(2));
+    const qrActual = Number(mixtoQrNum.toFixed(2));
     const passActual = passwordCobradorInput;
     const perfilCobrador = perfiles.find((p) => p.id === cobradorEfectivoId);
     const usernameCobradorActual = perfilCobrador?.username ?? null;
     const asumeRelevoActual = asumeRelevo;
     const motivoRelevoActual = motivoRelevoInput.trim() || null;
+
+    const partesMixtasEnvio: PartePagoMixtoInput[] = [];
+    if (metodoActual === "mixto") {
+      if (efActual > 0) {
+        partesMixtasEnvio.push({ metodo: "efectivo", monto: efActual });
+      }
+      if (qrActual > 0) {
+        partesMixtasEnvio.push({ metodo: "qr", monto: qrActual });
+      }
+    }
 
     const notaFinal =
       metodoActual === "mixto"
@@ -386,76 +396,21 @@ export default function CajaPage() {
         : notaCobroInput.trim() || null;
 
     startTransition(async () => {
-      if (metodoActual === "mixto") {
-        // Verifica credencial y registra cobros divididos en BD
-        const checkAuth = await cobrarCuentaEnCaja({
-          pedidoId: pedidoIdActual,
-          metodo: "efectivo",
-          propina: 0,
-          password: passActual,
-          usernameCobrador: usernameCobradorActual,
-          asumeResponsabilidadRelevo: asumeRelevoActual,
-          motivoRelevo: motivoRelevoActual,
-        });
+      const res = await cobrarCuentaEnCaja({
+        pedidoId: pedidoIdActual,
+        metodo: metodoActual,
+        partesMixtas: metodoActual === "mixto" ? partesMixtasEnvio : undefined,
+        propina: propinaActual,
+        password: passActual,
+        cobradorId: cobradorEfectivoId || undefined,
+        usernameCobrador: usernameCobradorActual,
+        asumeResponsabilidadRelevo: asumeRelevoActual,
+        motivoRelevo: motivoRelevoActual,
+      });
 
-        if (checkAuth?.error) {
-          setMensaje({ tipo: "error", texto: checkAuth.error });
-          return;
-        }
-
-        const supabase = createClient();
-        const cobradorRealId = cobradorEfectivoId || usuarioActualId;
-
-        // Reemplaza la fila única del checkAuth por las filas mixtas exactas si aplica
-        if (efActual > 0 && qrActual > 0) {
-          await supabase
-            .from("cobros")
-            .delete()
-            .eq("pedido_id", pedidoIdActual);
-          const { error: mixErr } = await supabase.from("cobros").insert([
-            {
-              pedido_id: pedidoIdActual,
-              mesero_id: meseroIdActual,
-              registrado_por: cobradorRealId,
-              metodo: "efectivo",
-              monto: efActual,
-              propina: propinaActual,
-              validado_en_caja: true,
-              validado_por: cobradorRealId,
-              validado_en: new Date().toISOString(),
-            },
-            {
-              pedido_id: pedidoIdActual,
-              mesero_id: meseroIdActual,
-              registrado_por: cobradorRealId,
-              metodo: "qr",
-              monto: qrActual,
-              propina: 0,
-              validado_en_caja: true,
-              validado_por: cobradorRealId,
-              validado_en: new Date().toISOString(),
-            },
-          ]);
-          if (mixErr) {
-            setMensaje({ tipo: "error", texto: mixErr.message });
-            return;
-          }
-        }
-      } else {
-        const res = await cobrarCuentaEnCaja({
-          pedidoId: pedidoIdActual,
-          metodo: metodoActual,
-          propina: propinaActual,
-          password: passActual,
-          usernameCobrador: usernameCobradorActual,
-          asumeResponsabilidadRelevo: asumeRelevoActual,
-          motivoRelevo: motivoRelevoActual,
-        });
-
-        if (res?.error) {
-          setMensaje({ tipo: "error", texto: res.error });
-          return;
-        }
+      if (res?.error) {
+        setMensaje({ tipo: "error", texto: res.error });
+        return;
       }
 
       dispararReciboPdfEnSegundoPlano({

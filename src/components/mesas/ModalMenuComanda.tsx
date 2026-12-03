@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { createClient } from "@/lib/supabase/client";
 import { cobrarCuentaEnCaja } from "@/actions/caja.actions";
 import {
   agregarItemAPedido,
@@ -201,6 +200,7 @@ export function ModalMenuComanda({
 
   const onNotificarRef = useRef(onNotificar);
   const onActualizadoRef = useRef(onPedidoActualizado);
+  const enviandoRef = useRef(false);
   onNotificarRef.current = onNotificar;
   onActualizadoRef.current = onPedidoActualizado;
 
@@ -423,14 +423,29 @@ export function ModalMenuComanda({
   }, 0);
   const porMandar = unidadesBorrador + unidadesGuardadasSinEnviar;
 
-  const totalGuardado = Number(
-    pedidoActual?.total ??
-      itemsMostrados.reduce((s, it) => s + Number(it.subtotal || 0), 0),
+  const totalGuardado = useMemo(
+    () =>
+      Number(
+        itemsMostrados
+          .reduce((s, it) => s + Number(it.subtotal || 0), 0)
+          .toFixed(2),
+      ),
+    [itemsMostrados],
   );
-  const totalBorrador = lineas
-    .filter((l) => l.nuevo)
-    .reduce((s, l) => s + l.subtotal, 0);
-  const totalAcumulado = totalGuardado + totalBorrador;
+
+  const totalBorrador = useMemo(() => {
+    let suma = 0;
+    for (const [id, cant] of Object.entries(borrador)) {
+      if (cant <= 0) continue;
+      const prod = porId.get(id);
+      if (prod) {
+        suma += Number(prod.precio_base || 0) * cant;
+      }
+    }
+    return Number(suma.toFixed(2));
+  }, [borrador, porId]);
+
+  const totalAcumulado = Number((totalGuardado + totalBorrador).toFixed(2));
 
   const etiquetaGrupo =
     mesaCabeza && mesasUnidasACabeza.length > 0
@@ -518,6 +533,7 @@ export function ModalMenuComanda({
       setVerPedido(false);
       setConfirmarSalida(false);
       setAviso(null);
+      enviandoRef.current = false;
       return;
     }
 
@@ -527,6 +543,7 @@ export function ModalMenuComanda({
     setComandaBloqueada(false);
     setUltimoEnvioHora(null);
     setAviso(null);
+    enviandoRef.current = false;
 
     if (esLlevar) {
       setPedidoLlevarId(null);
@@ -674,7 +691,8 @@ export function ModalMenuComanda({
   }
 
   async function mandarComanda() {
-    if (mandando || comandaBloqueada || porMandar === 0) return;
+    if (enviandoRef.current || mandando || comandaBloqueada || porMandar === 0)
+      return;
 
     const quienRecibe = clienteLlevar.trim();
     if (esLlevar && !quienRecibe) {
@@ -686,8 +704,8 @@ export function ModalMenuComanda({
     }
 
     const totalActualPedido = Number(totalAcumulado || 0);
-    const efMixto = Math.max(0, Number(mixtoEfectivoLlevar) || 0);
-    const qrMixto = Math.max(0, Number(mixtoQrLlevar) || 0);
+    const efMixto = Number(Number(mixtoEfectivoLlevar || 0).toFixed(2));
+    const qrMixto = Number(Number(mixtoQrLlevar || 0).toFixed(2));
 
     if (esLlevar && metodoPagoLlevar === "mixto") {
       if (
@@ -702,6 +720,7 @@ export function ModalMenuComanda({
       }
     }
 
+    enviandoRef.current = true;
     setMandando(true);
     setAviso(null);
 
@@ -913,57 +932,36 @@ export function ModalMenuComanda({
                 notas: n.notas,
               }));
 
-        const subtotalRecibo = itemsRecibo.reduce(
-          (acc, it) => acc + Number(it.subtotal || 0),
-          0,
+        const subtotalRecibo = Number(
+          itemsRecibo
+            .reduce((acc, it) => acc + Number(it.subtotal || 0), 0)
+            .toFixed(2),
         );
 
+        const partesMixtasEnvio: {
+          metodo: "efectivo" | "qr";
+          monto: number;
+        }[] = [];
         if (metodoPagoLlevar === "mixto") {
-          const supabase = createClient();
-          const {
-            data: { user },
-          } = await supabase.auth.getUser();
-          const uid = user?.id ?? null;
-
-          await supabase.from("cobros").delete().eq("pedido_id", pidFinal);
-          await supabase.from("cobros").insert([
-            {
-              pedido_id: pidFinal,
-              mesero_id: uid,
-              registrado_por: uid,
-              metodo: "efectivo",
-              monto: efMixto,
-              propina: 0,
-              validado_en_caja: true,
-              validado_por: uid,
-              validado_en: new Date().toISOString(),
-            },
-            {
-              pedido_id: pidFinal,
-              mesero_id: uid,
-              registrado_por: uid,
-              metodo: "qr",
-              monto: qrMixto,
-              propina: 0,
-              validado_en_caja: true,
-              validado_por: uid,
-              validado_en: new Date().toISOString(),
-            },
-          ]);
-          await supabase
-            .from("pedidos")
-            .update({ estado: "pagado", updated_at: new Date().toISOString() })
-            .eq("id", pidFinal);
-        } else {
-          const resCobro = await cobrarCuentaEnCaja({
-            pedidoId: pidFinal,
-            metodo: metodoPagoLlevar,
-            propina: 0,
-          });
-          if (resCobro?.error) {
-            notificar("error", resCobro.error);
-            return;
+          if (efMixto > 0) {
+            partesMixtasEnvio.push({ metodo: "efectivo", monto: efMixto });
           }
+          if (qrMixto > 0) {
+            partesMixtasEnvio.push({ metodo: "qr", monto: qrMixto });
+          }
+        }
+
+        const resCobro = await cobrarCuentaEnCaja({
+          pedidoId: pidFinal,
+          metodo: metodoPagoLlevar,
+          partesMixtas:
+            metodoPagoLlevar === "mixto" ? partesMixtasEnvio : undefined,
+          propina: 0,
+        });
+
+        if (resCobro?.error) {
+          notificar("error", resCobro.error);
+          return;
         }
 
         await imprimirReciboEnEstacion({
@@ -1012,6 +1010,7 @@ export function ModalMenuComanda({
       );
     } finally {
       setMandando(false);
+      enviandoRef.current = false;
     }
   }
 

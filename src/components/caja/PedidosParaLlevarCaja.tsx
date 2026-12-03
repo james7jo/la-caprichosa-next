@@ -2,7 +2,10 @@
 
 import { useCallback, useEffect, useState, useTransition } from "react";
 import { createClient } from "@/lib/supabase/client";
-import { cobrarCuentaEnCaja } from "@/actions/caja.actions";
+import {
+  cobrarCuentaEnCaja,
+  type PartePagoMixtoInput,
+} from "@/actions/caja.actions";
 
 type ItemLlevar = {
   id: string;
@@ -25,13 +28,20 @@ type PedidoLlevar = {
   items: ItemLlevar[];
 };
 
+type MetodoLlevarCaja = "efectivo" | "qr" | "mixto";
+
 export function PedidosParaLlevarCaja() {
   const [pedidosLlevar, setPedidosLlevar] = useState<PedidoLlevar[]>([]);
   const [pedidoSeleccionado, setPedidoSeleccionado] =
     useState<PedidoLlevar | null>(null);
-  const [metodoPago, setMetodoPago] = useState<"efectivo" | "qr">("efectivo");
+  const [metodoPago, setMetodoPago] = useState<MetodoLlevarCaja>("efectivo");
   const [propinaInput, setPropinaInput] = useState("");
-  const [aviso, setAviso] = useState<string | null>(null);
+  const [mixtoEfectivoInput, setMixtoEfectivoInput] = useState("");
+  const [mixtoQrInput, setMixtoQrInput] = useState("");
+  const [aviso, setAviso] = useState<{
+    tipo: "ok" | "error";
+    texto: string;
+  } | null>(null);
   const [isPending, startTransition] = useTransition();
 
   const cargarLlevar = useCallback(async () => {
@@ -108,22 +118,69 @@ export function PedidosParaLlevarCaja() {
     };
   }, [cargarLlevar]);
 
+  const subtotalModal = Number(pedidoSeleccionado?.total || 0);
+  const propinaModalNum = Math.max(0, Number(propinaInput) || 0);
+  const totalModalNum = Number((subtotalModal + propinaModalNum).toFixed(2));
+
+  const efNum = Math.max(0, Number(mixtoEfectivoInput) || 0);
+  const qrNum = Math.max(0, Number(mixtoQrInput) || 0);
+  const sumaMixta = Number((efNum + qrNum).toFixed(2));
+  const diffMixto = Number((totalModalNum - sumaMixta).toFixed(2));
+
   function confirmarCobroLlevar(e: React.FormEvent) {
     e.preventDefault();
     if (!pedidoSeleccionado) return;
-    const propina = Math.max(0, Number(propinaInput) || 0);
+    setAviso(null);
+
+    if (metodoPago === "mixto") {
+      if (sumaMixta <= 0 || Math.abs(diffMixto) > 0.009) {
+        setAviso({
+          tipo: "error",
+          texto: `El pago mixto debe sumar Bs ${totalModalNum.toFixed(2)}.`,
+        });
+        return;
+      }
+    }
+
+    const propina = propinaModalNum;
     const idPedido = pedidoSeleccionado.id;
     const nombreCliente = pedidoSeleccionado.cliente_nombre || "Para llevar";
+    const metodoActual = metodoPago;
+    const efLimpio = Number(efNum.toFixed(2));
+    const qrLimpio = Number(qrNum.toFixed(2));
+
+    const partesMixtasEnvio: PartePagoMixtoInput[] = [];
+    if (metodoActual === "mixto") {
+      if (efLimpio > 0) {
+        partesMixtasEnvio.push({ metodo: "efectivo", monto: efLimpio });
+      }
+      if (qrLimpio > 0) {
+        partesMixtasEnvio.push({ metodo: "qr", monto: qrLimpio });
+      }
+    }
 
     setPedidoSeleccionado(null);
     setPropinaInput("");
-    setAviso(`Cobrado pedido para llevar: ${nombreCliente}`);
+    setMixtoEfectivoInput("");
+    setMixtoQrInput("");
 
     startTransition(async () => {
-      await cobrarCuentaEnCaja({
+      const res = await cobrarCuentaEnCaja({
         pedidoId: idPedido,
-        metodo: metodoPago,
+        metodo: metodoActual,
+        partesMixtas: metodoActual === "mixto" ? partesMixtasEnvio : undefined,
         propina,
+      });
+
+      if (res?.error) {
+        setAviso({ tipo: "error", texto: res.error });
+        await cargarLlevar();
+        return;
+      }
+
+      setAviso({
+        tipo: "ok",
+        texto: `Cobrado (${metodoActual.toUpperCase()}) pedido para llevar: ${nombreCliente}`,
       });
       await cargarLlevar();
     });
@@ -147,8 +204,14 @@ export function PedidosParaLlevarCaja() {
       </div>
 
       {aviso && (
-        <div className="rounded-2xl border border-emerald-400/35 bg-emerald-500/15 px-4 py-2.5 text-xs font-bold text-emerald-200">
-          {aviso}
+        <div
+          className={`rounded-2xl border px-4 py-2.5 text-xs font-bold ${
+            aviso.tipo === "error"
+              ? "border-rose-400/35 bg-rose-500/15 text-rose-200"
+              : "border-emerald-400/35 bg-emerald-500/15 text-emerald-200"
+          }`}
+        >
+          {aviso.texto}
         </div>
       )}
 
@@ -186,6 +249,8 @@ export function PedidosParaLlevarCaja() {
                 onClick={() => {
                   setMetodoPago("efectivo");
                   setPropinaInput("");
+                  setMixtoEfectivoInput("");
+                  setMixtoQrInput("");
                   setPedidoSeleccionado(p);
                 }}
                 className="mt-3 w-full rounded-xl bg-amber-400 py-2 text-xs font-black text-stone-950 transition hover:bg-amber-300 active:scale-[0.98]"
@@ -209,8 +274,10 @@ export function PedidosParaLlevarCaja() {
                   Cobrar · {pedidoSeleccionado.cliente_nombre || "Para llevar"}
                 </h3>
                 <p className="text-xs text-stone-400">
-                  Total consumo: Bs{" "}
-                  {Number(pedidoSeleccionado.total || 0).toFixed(2)}
+                  Total consumo: Bs {subtotalModal.toFixed(2)} · Total:{" "}
+                  <strong className="text-emerald-300">
+                    Bs {totalModalNum.toFixed(2)}
+                  </strong>
                 </p>
               </div>
               <button
@@ -222,8 +289,8 @@ export function PedidosParaLlevarCaja() {
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              {(["efectivo", "qr"] as const).map((m) => (
+            <div className="grid grid-cols-3 gap-2">
+              {(["efectivo", "qr", "mixto"] as const).map((m) => (
                 <button
                   key={m}
                   type="button"
@@ -234,10 +301,55 @@ export function PedidosParaLlevarCaja() {
                       : "border-white/10 bg-stone-950 text-stone-300"
                   }`}
                 >
-                  {m === "efectivo" ? "💵 Efectivo" : "📱 QR"}
+                  {m === "efectivo"
+                    ? "💵 Efectivo"
+                    : m === "qr"
+                      ? "📱 QR"
+                      : "🔀 Mixto"}
                 </button>
               ))}
             </div>
+
+            {metodoPago === "mixto" && (
+              <div className="grid grid-cols-2 gap-2.5 rounded-2xl border border-white/10 bg-stone-950 p-3">
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-stone-300">
+                    Efectivo (Bs)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={mixtoEfectivoInput}
+                    onChange={(e) => setMixtoEfectivoInput(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full rounded-xl border border-white/10 bg-stone-900 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-stone-300">
+                    QR (Bs)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={mixtoQrInput}
+                    onChange={(e) => setMixtoQrInput(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full rounded-xl border border-white/10 bg-stone-900 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+                <p className="col-span-2 text-[11px] text-stone-400">
+                  Suma: Bs {sumaMixta.toFixed(2)}{" "}
+                  {Math.abs(diffMixto) < 0.009 && sumaMixta > 0
+                    ? "· Cuadrado ✅"
+                    : diffMixto > 0
+                      ? `· Falta Bs ${diffMixto.toFixed(2)}`
+                      : `· Excede Bs ${Math.abs(diffMixto).toFixed(2)}`}
+                </p>
+              </div>
+            )}
 
             <div>
               <label className="mb-1 block text-xs font-bold text-stone-300">

@@ -1,85 +1,32 @@
 "use client";
 
-import { useCallback, useEffect, useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
-import { cobrarCuentaEnCaja } from "@/actions/caja.actions";
 import { PedidosParaLlevarCaja } from "@/components/caja/PedidosParaLlevarCaja";
 import {
-  esEstacionImpresionLocalActiva,
-  imprimirReciboEnEstacion,
-} from "@/lib/print/comanda-cocina";
-
-type MesaCaja = {
-  id: string;
-  numero: number;
-  nombre?: string | null;
-  zona: string;
-  estado: string;
-  habilitada: boolean;
-  mesero_actual_id?: string | null;
-  unida_con_id?: string | null;
-};
-
-type ItemPedidoCaja = {
-  id: string;
-  pedido_id: string;
-  nombre_item: string;
-  cantidad: number;
-  subtotal: number;
-  notas_item?: string | null;
-};
-
-type PedidoCaja = {
-  id: string;
-  origen: string;
-  estado: string;
-  mesa_id?: string | null;
-  mesero_id?: string | null;
-  cliente_nombre?: string | null;
-  total: number;
-  items: ItemPedidoCaja[];
-};
-
-type PerfilOperador = {
-  id: string;
-  nombre: string;
-  username?: string | null;
-};
-
-type MetodoCobroCaja = "efectivo" | "qr" | "mixto";
+  ModalCobroMesa,
+  type MesaCobroItem,
+  type PedidoCobroItem,
+  type PerfilCobrador,
+} from "@/components/caja/ModalCobroMesa";
 
 const tarjetaClase =
   "rounded-3xl border border-white/[0.07] bg-gradient-to-b from-stone-900 to-stone-900/60 p-5 sm:p-6 shadow-lg shadow-black/20";
 
 export default function CajaPage() {
-  const router = useRouter();
-  const [mesas, setMesas] = useState<MesaCaja[]>([]);
-  const [pedidos, setPedidos] = useState<PedidoCaja[]>([]);
-  const [perfiles, setPerfiles] = useState<PerfilOperador[]>([]);
+  const [mesas, setMesas] = useState<MesaCobroItem[]>([]);
+  const [pedidos, setPedidos] = useState<PedidoCobroItem[]>([]);
+  const [perfiles, setPerfiles] = useState<PerfilCobrador[]>([]);
   const [usuarioActualId, setUsuarioActualId] = useState<string | null>(null);
   const [cargando, setCargando] = useState(true);
 
   const [zonaActiva, setZonaActiva] = useState<string>("Todas");
   const [mesaModalId, setMesaModalId] = useState<string | null>(null);
-  const [metodoPago, setMetodoPago] = useState<MetodoCobroCaja>("efectivo");
-  const [propinaInput, setPropinaInput] = useState("");
-  const [montoPagadoInput, setMontoPagadoInput] = useState("");
-  const [mixtoEfectivoInput, setMixtoEfectivoInput] = useState("");
-  const [mixtoQrInput, setMixtoQrInput] = useState("");
-  const [notaCobroInput, setNotaCobroInput] = useState("");
-
-  // Credencial del cobrador + relevo solo cuando cambia respecto a quien atendió
-  const [cobradorIdInput, setCobradorIdInput] = useState<string>("");
-  const [passwordCobradorInput, setPasswordCobradorInput] = useState("");
-  const [asumeRelevo, setAsumeRelevo] = useState(false);
-  const [motivoRelevoInput, setMotivoRelevoInput] = useState("");
 
   const [mensaje, setMensaje] = useState<{
     tipo: "ok" | "error" | "alerta";
     texto: string;
   } | null>(null);
-  const [isPending, startTransition] = useTransition();
 
   useEffect(() => {
     if (!mensaje) return;
@@ -116,10 +63,10 @@ export default function CajaPage() {
       supabase
         .from("detalle_pedidos")
         .select("id, pedido_id, nombre_item, cantidad, subtotal, notas_item"),
-      supabase.from("profiles").select("id, nombre, username"),
+      supabase.from("profiles").select("id, nombre, username, rol"),
     ]);
 
-    const itemsPorPedido = new Map<string, ItemPedidoCaja[]>();
+    const itemsPorPedido = new Map<string, PedidoCobroItem["items"]>();
     (detallesData ?? []).forEach((d) => {
       const lista = itemsPorPedido.get(d.pedido_id) ?? [];
       lista.push({
@@ -133,21 +80,23 @@ export default function CajaPage() {
       itemsPorPedido.set(d.pedido_id, lista);
     });
 
-    const pedidosFormateados: PedidoCaja[] = (pedidosData ?? []).map((p) => ({
-      id: p.id,
-      origen: p.origen,
-      estado: p.estado,
-      mesa_id: p.mesa_id,
-      mesero_id: p.mesero_id,
-      cliente_nombre: p.cliente_nombre,
-      total: Number(p.total || 0),
-      items: itemsPorPedido.get(p.id) ?? [],
-    }));
+    const pedidosFormateados: PedidoCobroItem[] = (pedidosData ?? []).map(
+      (p) => ({
+        id: p.id,
+        origen: p.origen,
+        estado: p.estado,
+        mesa_id: p.mesa_id,
+        mesero_id: p.mesero_id,
+        cliente_nombre: p.cliente_nombre,
+        total: Number(p.total || 0),
+        items: itemsPorPedido.get(p.id) ?? [],
+      }),
+    );
 
     setUsuarioActualId(user?.id ?? null);
-    setMesas((mesasData ?? []) as MesaCaja[]);
+    setMesas((mesasData ?? []) as MesaCobroItem[]);
     setPedidos(pedidosFormateados);
-    setPerfiles((perfilesData ?? []) as PerfilOperador[]);
+    setPerfiles((perfilesData ?? []) as PerfilCobrador[]);
     setCargando(false);
   }, []);
 
@@ -206,353 +155,18 @@ export default function CajaPage() {
   ).length;
 
   const mesaSeleccionada = mesas.find((m) => m.id === mesaModalId) ?? null;
-
   const mesaCabezaModal = mesaSeleccionada?.unida_con_id
     ? (mesas.find((m) => m.id === mesaSeleccionada.unida_con_id) ??
       mesaSeleccionada)
     : mesaSeleccionada;
 
-  const mesasUnidasModal = mesaCabezaModal
-    ? mesas.filter((m) => m.unida_con_id === mesaCabezaModal.id)
-    : [];
-
-  const etiquetaMesaModal = mesaCabezaModal
-    ? [mesaCabezaModal, ...mesasUnidasModal]
-        .map((m) => m.nombre || `Mesa ${m.numero}`)
-        .join(" + ")
-    : "";
-
-  const pedidoModal: PedidoCaja | null = mesaCabezaModal
+  const pedidoModal: PedidoCobroItem | null = mesaCabezaModal
     ? (pedidos.find((p) => p.mesa_id === mesaCabezaModal.id) ?? null)
     : null;
-
-  const subtotalCuentaModal = Number(pedidoModal?.total || 0);
-  const propinaModalNum = Math.max(0, Number(propinaInput) || 0);
-  const totalConPropinaModal = subtotalCuentaModal + propinaModalNum;
-  const montoPagadoNum = Math.max(0, Number(montoPagadoInput) || 0);
-  const diferenciaCambioModal =
-    metodoPago === "efectivo" && montoPagadoInput.trim() !== ""
-      ? montoPagadoNum - totalConPropinaModal
-      : 0;
-
-  const mixtoEfectivoNum = Math.max(0, Number(mixtoEfectivoInput) || 0);
-  const mixtoQrNum = Math.max(0, Number(mixtoQrInput) || 0);
-  const sumaMixtaNum = Number((mixtoEfectivoNum + mixtoQrNum).toFixed(2));
-  const diferenciaMixtoModal = Number(
-    (totalConPropinaModal - sumaMixtaNum).toFixed(2),
-  );
-
-  const meseroOriginalIdModal =
-    pedidoModal?.mesero_id || mesaCabezaModal?.mesero_actual_id || null;
-  const cobradorEfectivoId = cobradorIdInput || usuarioActualId || "";
-
-  const esMismoUsuarioQueAtendio = Boolean(
-    usuarioActualId &&
-    cobradorEfectivoId === usuarioActualId &&
-    (!meseroOriginalIdModal ||
-      String(meseroOriginalIdModal) === String(usuarioActualId)),
-  );
-  const requierePassword = !esMismoUsuarioQueAtendio;
-
-  const esRelevoModal = Boolean(
-    meseroOriginalIdModal &&
-    cobradorEfectivoId &&
-    String(meseroOriginalIdModal) !== String(cobradorEfectivoId),
-  );
 
   function obtenerNombrePerfil(perfilId?: string | null) {
     if (!perfilId) return "Sin asignar";
     return perfiles.find((m) => m.id === perfilId)?.nombre || "Personal";
-  }
-
-  function abrirModalMesa(mesa: MesaCaja) {
-    const cabezaId = mesa.unida_con_id || mesa.id;
-    const ped = pedidos.find((p) => p.mesa_id === cabezaId);
-    const totalBase = Number(ped?.total || 0);
-    setMetodoPago("efectivo");
-    setPropinaInput("");
-    setMontoPagadoInput(totalBase > 0 ? totalBase.toFixed(2) : "");
-    setMixtoEfectivoInput("");
-    setMixtoQrInput("");
-    setNotaCobroInput("");
-    setCobradorIdInput(usuarioActualId ?? "");
-    setPasswordCobradorInput("");
-    setAsumeRelevo(false);
-    setMotivoRelevoInput("");
-    setMesaModalId(mesa.id);
-  }
-
-  function autocompletarQrMixto() {
-    const restante = Math.max(
-      0,
-      Number((totalConPropinaModal - mixtoEfectivoNum).toFixed(2)),
-    );
-    setMixtoQrInput(restante > 0 ? restante.toFixed(2) : "");
-  }
-
-  function dispararReciboEnEstacion(datosRecibo: {
-    pedidoId: string;
-    mesaId: string | null;
-    mesa: string;
-    mesero: string;
-    metodo: MetodoCobroCaja;
-    subtotal: number;
-    propina: number;
-    total: number;
-    montoPagado: number | null;
-    cambio: number | null;
-    nota: string | null;
-    items: {
-      nombre: string;
-      cantidad: number;
-      subtotal: number;
-      notas?: string | null;
-    }[];
-  }) {
-    void imprimirReciboEnEstacion({
-      pedidoId: datosRecibo.pedidoId,
-      mesaId: datosRecibo.mesaId,
-      destino: datosRecibo.mesa,
-      entregaA: `Entregar / Cobrar: ${datosRecibo.mesa}`,
-      mesero: datosRecibo.mesero,
-      metodo: datosRecibo.metodo,
-      subtotal: datosRecibo.subtotal,
-      propina: datosRecibo.propina,
-      total: datosRecibo.total,
-      montoPagado: datosRecibo.montoPagado,
-      cambio: datosRecibo.cambio,
-      nota: datosRecibo.nota,
-      items: datosRecibo.items,
-      soloRemoto: !esEstacionImpresionLocalActiva(),
-    }).catch(() => null);
-  }
-
-  function handleConfirmarPago(e: React.FormEvent) {
-    e.preventDefault();
-    if (!pedidoModal || !mesaCabezaModal) return;
-    setMensaje(null);
-
-    if (requierePassword && !passwordCobradorInput.trim()) {
-      setMensaje({
-        tipo: "error",
-        texto:
-          "Ingresa la contraseña del cobrador porque no coincide con tu sesión en esta mesa.",
-      });
-      return;
-    }
-
-    if (esRelevoModal && !asumeRelevo) {
-      setMensaje({
-        tipo: "error",
-        texto: `Esta mesa pertenece a ${obtenerNombrePerfil(meseroOriginalIdModal)}. Marca la casilla asumiendo la responsabilidad del relevo.`,
-      });
-      return;
-    }
-
-    if (
-      metodoPago === "efectivo" &&
-      montoPagadoInput.trim() !== "" &&
-      montoPagadoNum < totalConPropinaModal
-    ) {
-      setMensaje({
-        tipo: "error",
-        texto: `El monto entregado (Bs ${montoPagadoNum.toFixed(2)}) es menor al total con propina (Bs ${totalConPropinaModal.toFixed(2)}).`,
-      });
-      return;
-    }
-
-    if (metodoPago === "mixto") {
-      if (sumaMixtaNum <= 0 || Math.abs(diferenciaMixtoModal) > 0.009) {
-        setMensaje({
-          tipo: "error",
-          texto: `El pago mixto (Efectivo + QR) debe sumar Bs ${totalConPropinaModal.toFixed(2)}. Llevas Bs ${sumaMixtaNum.toFixed(2)}.`,
-        });
-        return;
-      }
-    }
-
-    const pedidoIdActual = pedidoModal.id;
-    const cabezaIdActual = mesaCabezaModal.id;
-    const meseroIdActual =
-      pedidoModal.mesero_id || mesaCabezaModal.mesero_actual_id || null;
-    const nombreCobrado = etiquetaMesaModal;
-    const metodoActual = metodoPago;
-    const propinaActual = propinaModalNum;
-    const efActual = mixtoEfectivoNum;
-    const qrActual = mixtoQrNum;
-    const passActual = requierePassword ? passwordCobradorInput : "";
-    const perfilCobrador = perfiles.find((p) => p.id === cobradorEfectivoId);
-    const usernameCobradorActual = perfilCobrador?.username ?? null;
-    const asumeRelevoActual = esRelevoModal ? asumeRelevo : false;
-    const motivoRelevoActual = esRelevoModal
-      ? motivoRelevoInput.trim() || null
-      : null;
-
-    const idsMesasAfectadas = [
-      cabezaIdActual,
-      ...mesas
-        .filter((m) => m.unida_con_id === cabezaIdActual)
-        .map((m) => m.id),
-    ];
-
-    const notaFinal =
-      metodoActual === "mixto"
-        ? [
-            `Mixto: Efectivo Bs ${efActual.toFixed(2)} + QR Bs ${qrActual.toFixed(2)}`,
-            notaCobroInput.trim(),
-          ]
-            .filter(Boolean)
-            .join(" · ")
-        : notaCobroInput.trim() || null;
-
-    // 1. Envía el recibo directo a la estación de impresión (sin abrir PDF en el navegador)
-    dispararReciboEnEstacion({
-      pedidoId: pedidoIdActual,
-      mesaId: cabezaIdActual,
-      mesa: nombreCobrado,
-      mesero: obtenerNombrePerfil(meseroIdActual),
-      metodo: metodoActual,
-      subtotal: subtotalCuentaModal,
-      propina: propinaActual,
-      total: totalConPropinaModal,
-      montoPagado:
-        metodoActual === "efectivo" && montoPagadoInput.trim() !== ""
-          ? montoPagadoNum
-          : metodoActual === "mixto"
-            ? sumaMixtaNum
-            : null,
-      cambio:
-        metodoActual === "efectivo" &&
-        montoPagadoInput.trim() !== "" &&
-        diferenciaCambioModal >= 0
-          ? diferenciaCambioModal
-          : null,
-      nota: notaFinal,
-      items: pedidoModal.items.map((it) => ({
-        nombre: it.nombre_item,
-        cantidad: it.cantidad,
-        subtotal: Number(it.subtotal || 0),
-        notas: it.notas_item,
-      })),
-    });
-
-    // 2. Resuelve el estado en UI y cierra el modal antes de ejecutar las actions de caja
-    setMesas((prev) =>
-      prev.map((m) =>
-        m.id === cabezaIdActual || m.unida_con_id === cabezaIdActual
-          ? { ...m, estado: "sucia", unida_con_id: null }
-          : m,
-      ),
-    );
-    setPedidos((prev) => prev.filter((p) => p.id !== pedidoIdActual));
-    setMesaModalId(null);
-    setPropinaInput("");
-    setMontoPagadoInput("");
-    setMixtoEfectivoInput("");
-    setMixtoQrInput("");
-    setNotaCobroInput("");
-    setPasswordCobradorInput("");
-    setAsumeRelevo(false);
-    setMotivoRelevoInput("");
-    setMensaje({
-      tipo: "ok",
-      texto: `Cobro aplicado (${metodoActual.toUpperCase()}) en ${nombreCobrado} · Recibo enviado a impresión.`,
-    });
-
-    // 3. Ejecuta las actions / persistencia en caja
-    startTransition(async () => {
-      if (metodoActual === "mixto") {
-        const checkAuth = await cobrarCuentaEnCaja({
-          pedidoId: pedidoIdActual,
-          metodo: "efectivo",
-          propina: 0,
-          password: passActual,
-          usernameCobrador: usernameCobradorActual,
-          asumeResponsabilidadRelevo: asumeRelevoActual,
-          motivoRelevo: motivoRelevoActual,
-        });
-
-        if (checkAuth?.error) {
-          setMensaje({ tipo: "error", texto: checkAuth.error });
-          await cargarDatosCaja();
-          return;
-        }
-
-        const supabase = createClient();
-        const cobradorRealId = cobradorEfectivoId || usuarioActualId;
-
-        if (efActual > 0 && qrActual > 0) {
-          await supabase
-            .from("cobros")
-            .delete()
-            .eq("pedido_id", pedidoIdActual);
-          const { error: mixErr } = await supabase.from("cobros").insert([
-            {
-              pedido_id: pedidoIdActual,
-              mesero_id: meseroIdActual,
-              registrado_por: cobradorRealId,
-              metodo: "efectivo",
-              monto: efActual,
-              propina: propinaActual,
-              validado_en_caja: true,
-              validado_por: cobradorRealId,
-              validado_en: new Date().toISOString(),
-            },
-            {
-              pedido_id: pedidoIdActual,
-              mesero_id: meseroIdActual,
-              registrado_por: cobradorRealId,
-              metodo: "qr",
-              monto: qrActual,
-              propina: 0,
-              validado_en_caja: true,
-              validado_por: cobradorRealId,
-              validado_en: new Date().toISOString(),
-            },
-          ]);
-
-          if (mixErr) {
-            setMensaje({ tipo: "error", texto: mixErr.message });
-            await cargarDatosCaja();
-            return;
-          }
-        }
-
-        if (idsMesasAfectadas.length > 0) {
-          await supabase
-            .from("mesas")
-            .update({
-              estado: "sucia",
-              unida_con_id: null,
-              mesero_actual_id: null,
-            })
-            .in("id", idsMesasAfectadas);
-        }
-
-        await cargarDatosCaja();
-        router.refresh();
-        return;
-      }
-
-      const res = await cobrarCuentaEnCaja({
-        pedidoId: pedidoIdActual,
-        metodo: metodoActual,
-        propina: propinaActual,
-        password: passActual,
-        usernameCobrador: usernameCobradorActual,
-        asumeResponsabilidadRelevo: asumeRelevoActual,
-        motivoRelevo: motivoRelevoActual,
-      });
-
-      if (res?.error) {
-        setMensaje({ tipo: "error", texto: res.error });
-        await cargarDatosCaja();
-        return;
-      }
-
-      await cargarDatosCaja();
-      router.refresh();
-    });
   }
 
   return (
@@ -643,7 +257,7 @@ export default function CajaPage() {
                 <button
                   key={mesa.id}
                   type="button"
-                  onClick={() => abrirModalMesa(mesa)}
+                  onClick={() => setMesaModalId(mesa.id)}
                   className={`flex flex-col justify-between rounded-2xl border p-3.5 text-left transition ${estiloEstado}`}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -700,385 +314,20 @@ export default function CajaPage() {
           </div>
         </section>
       )}
+
       <PedidosParaLlevarCaja />
 
-      {mesaSeleccionada && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-          <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-3xl border border-white/10 bg-stone-900 p-6 shadow-2xl">
-            <div className="flex items-start justify-between gap-3 border-b border-white/[0.07] pb-4">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-lg font-black text-white">
-                    {etiquetaMesaModal}
-                  </h3>
-                  {mesasUnidasModal.length > 0 && (
-                    <span className="rounded-full border border-purple-400/40 bg-purple-500/15 px-2.5 py-0.5 text-[11px] font-extrabold text-purple-200">
-                      Mesas unidas
-                    </span>
-                  )}
-                </div>
-                <p className="mt-0.5 text-xs text-stone-400">
-                  Estado:{" "}
-                  <span className="font-bold uppercase text-stone-200">
-                    {mesaSeleccionada.estado}
-                  </span>{" "}
-                  · Atendió:{" "}
-                  <span className="font-bold text-amber-300">
-                    {obtenerNombrePerfil(meseroOriginalIdModal)}
-                  </span>
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setMesaModalId(null)}
-                className="grid h-9 w-9 place-items-center rounded-xl bg-white/10 text-sm font-bold text-white hover:bg-white/15"
-              >
-                ✕
-              </button>
-            </div>
-
-            {!pedidoModal || pedidoModal.items.length === 0 ? (
-              <div className="space-y-4 py-6 text-center">
-                <p className="text-sm text-stone-300">
-                  Esta mesa no tiene consumos abiertos por cobrar.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setMesaModalId(null)}
-                  className="rounded-2xl border border-white/10 bg-white/5 px-5 py-2.5 text-xs font-extrabold text-white"
-                >
-                  Cerrar
-                </button>
-              </div>
-            ) : (
-              <form onSubmit={handleConfirmarPago} className="mt-4 space-y-4">
-                <div className="space-y-2 rounded-2xl border border-white/[0.07] bg-stone-950 p-4">
-                  <p className="text-xs font-extrabold uppercase tracking-wider text-stone-400">
-                    Detalle de consumo
-                  </p>
-                  <ul className="divide-y divide-white/[0.06] text-sm">
-                    {pedidoModal.items.map((it) => (
-                      <li
-                        key={it.id}
-                        className="flex items-start justify-between gap-2 py-2"
-                      >
-                        <div>
-                          <p className="font-bold text-white">
-                            {it.cantidad}× {it.nombre_item}
-                          </p>
-                          {it.notas_item && (
-                            <p className="text-xs text-amber-300/85">
-                              {it.notas_item}
-                            </p>
-                          )}
-                        </div>
-                        <span className="font-bold tabular-nums text-stone-200">
-                          Bs {Number(it.subtotal).toFixed(2)}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-
-                  <div className="space-y-1 border-t border-white/[0.07] pt-3 text-xs">
-                    <div className="flex items-center justify-between text-stone-400">
-                      <span>Consumo</span>
-                      <span className="font-bold tabular-nums text-stone-200">
-                        Bs {subtotalCuentaModal.toFixed(2)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-stone-400">
-                      <span>Propina</span>
-                      <span className="font-bold tabular-nums text-amber-300">
-                        Bs {propinaModalNum.toFixed(2)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between pt-1">
-                      <span className="text-sm font-extrabold text-white">
-                        Total a pagar
-                      </span>
-                      <span className="text-xl font-black tabular-nums text-emerald-300">
-                        Bs {totalConPropinaModal.toFixed(2)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-stone-300">
-                    Método de pago
-                  </label>
-                  <div className="grid grid-cols-3 gap-2">
-                    {(["efectivo", "qr", "mixto"] as const).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => setMetodoPago(m)}
-                        className={`rounded-2xl border py-3 text-xs font-black uppercase transition ${
-                          metodoPago === m
-                            ? "border-amber-400 bg-gradient-to-r from-amber-400 to-orange-500 text-stone-950"
-                            : "border-white/10 bg-stone-950 text-stone-300 hover:border-white/25"
-                        }`}
-                      >
-                        {m === "efectivo"
-                          ? "💵 Efectivo"
-                          : m === "qr"
-                            ? "📱 QR"
-                            : "🔀 Mixto"}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {metodoPago === "mixto" ? (
-                  <div className="space-y-2.5 rounded-2xl border border-amber-400/25 bg-stone-950 p-3.5">
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                      <div className="space-y-1">
-                        <label className="block text-xs font-bold text-stone-300">
-                          Efectivo (Bs)
-                        </label>
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={mixtoEfectivoInput}
-                          onChange={(e) =>
-                            setMixtoEfectivoInput(e.target.value)
-                          }
-                          placeholder="0.00"
-                          className="w-full rounded-xl border border-white/10 bg-stone-900 px-3.5 py-2.5 text-sm text-white"
-                        />
-                      </div>
-
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between">
-                          <label className="block text-xs font-bold text-stone-300">
-                            QR (Bs)
-                          </label>
-                          <button
-                            type="button"
-                            onClick={autocompletarQrMixto}
-                            className="text-[11px] font-extrabold text-amber-300 hover:underline"
-                          >
-                            Completar resto
-                          </button>
-                        </div>
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={mixtoQrInput}
-                          onChange={(e) => setMixtoQrInput(e.target.value)}
-                          placeholder="0.00"
-                          className="w-full rounded-xl border border-white/10 bg-stone-900 px-3.5 py-2.5 text-sm text-white"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="block text-xs font-bold text-stone-300">
-                        Propina (Bs)
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.5"
-                        value={propinaInput}
-                        onChange={(e) => setPropinaInput(e.target.value)}
-                        placeholder="0.00"
-                        className="w-full rounded-xl border border-white/10 bg-stone-900 px-3.5 py-2.5 text-sm text-white"
-                      />
-                    </div>
-
-                    <div className="flex items-center justify-between border-t border-white/[0.07] pt-2 text-xs">
-                      <span className="text-stone-400">
-                        Suma mixta: Bs {sumaMixtaNum.toFixed(2)}
-                      </span>
-                      <span
-                        className={`font-extrabold ${
-                          Math.abs(diferenciaMixtoModal) < 0.009 &&
-                          sumaMixtaNum > 0
-                            ? "text-emerald-300"
-                            : "text-amber-300"
-                        }`}
-                      >
-                        {Math.abs(diferenciaMixtoModal) < 0.009 &&
-                        sumaMixtaNum > 0
-                          ? "Cuadrado ✅"
-                          : diferenciaMixtoModal > 0
-                            ? `Falta Bs ${diferenciaMixtoModal.toFixed(2)}`
-                            : `Excede Bs ${Math.abs(diferenciaMixtoModal).toFixed(2)}`}
-                      </span>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="space-y-1.5">
-                      <label className="block text-xs font-bold text-stone-300">
-                        Propina (Bs)
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.5"
-                        value={propinaInput}
-                        onChange={(e) => setPropinaInput(e.target.value)}
-                        placeholder="0.00"
-                        className="w-full rounded-xl border border-white/10 bg-stone-950 px-3.5 py-2.5 text-sm text-white"
-                      />
-                    </div>
-
-                    {metodoPago === "efectivo" && (
-                      <div className="space-y-1.5">
-                        <label className="block text-xs font-bold text-stone-300">
-                          Cliente paga con (Bs)
-                        </label>
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.5"
-                          value={montoPagadoInput}
-                          onChange={(e) => setMontoPagadoInput(e.target.value)}
-                          placeholder={totalConPropinaModal.toFixed(2)}
-                          className="w-full rounded-xl border border-white/10 bg-stone-950 px-3.5 py-2.5 text-sm text-white"
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {metodoPago === "efectivo" &&
-                  montoPagadoInput.trim() !== "" && (
-                    <div className="flex items-center justify-between rounded-2xl border border-white/[0.07] bg-stone-950 px-4 py-2.5 text-xs">
-                      <span className="font-bold text-stone-300">
-                        Cambio a devolver
-                      </span>
-                      <span
-                        className={`text-base font-black tabular-nums ${
-                          diferenciaCambioModal < 0
-                            ? "text-rose-400"
-                            : "text-emerald-300"
-                        }`}
-                      >
-                        {diferenciaCambioModal < 0
-                          ? `Falta Bs ${Math.abs(diferenciaCambioModal).toFixed(2)}`
-                          : `Bs ${diferenciaCambioModal.toFixed(2)}`}
-                      </span>
-                    </div>
-                  )}
-
-                <div className="space-y-2.5 rounded-2xl border border-amber-400/30 bg-stone-950/90 p-3.5">
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
-                      Credencial de quien cobra
-                    </p>
-                    {esMismoUsuarioQueAtendio && (
-                      <span className="rounded-full bg-emerald-400/15 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300">
-                        Misma sesión · Sin clave
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <label className="block text-[11px] font-bold text-stone-300">
-                        Usuario que cobra
-                      </label>
-                      <select
-                        value={cobradorEfectivoId}
-                        onChange={(e) => {
-                          setCobradorIdInput(e.target.value);
-                          setPasswordCobradorInput("");
-                          setAsumeRelevo(false);
-                        }}
-                        className="w-full rounded-xl border border-white/10 bg-stone-900 px-3 py-2 text-xs font-bold text-white"
-                      >
-                        {perfiles.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.nombre}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {requierePassword && (
-                      <div className="space-y-1">
-                        <label className="block text-[11px] font-bold text-stone-300">
-                          Contraseña de quien cobra *
-                        </label>
-                        <input
-                          type="password"
-                          required
-                          value={passwordCobradorInput}
-                          onChange={(e) =>
-                            setPasswordCobradorInput(e.target.value)
-                          }
-                          placeholder="Ingresa contraseña"
-                          className="w-full rounded-xl border border-amber-400/40 bg-stone-900 px-3 py-2 text-xs text-white"
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  {esRelevoModal && (
-                    <div className="space-y-2 rounded-xl border border-rose-500/35 bg-rose-500/10 p-3">
-                      <p className="text-xs font-extrabold text-rose-200">
-                        ⚠️ Relevo: esta mesa fue atendida por{" "}
-                        {obtenerNombrePerfil(meseroOriginalIdModal)} y la
-                        cobrará {obtenerNombrePerfil(cobradorEfectivoId)}.
-                      </p>
-                      <label className="flex cursor-pointer items-start gap-2 text-xs font-bold text-white">
-                        <input
-                          type="checkbox"
-                          checked={asumeRelevo}
-                          onChange={(e) => setAsumeRelevo(e.target.checked)}
-                          className="mt-0.5 h-4 w-4 rounded border-white/20"
-                        />
-                        <span>
-                          Confirmo que asumo la responsabilidad de este cobro
-                          por relevo de{" "}
-                          {obtenerNombrePerfil(meseroOriginalIdModal)}.
-                        </span>
-                      </label>
-                      <input
-                        type="text"
-                        value={motivoRelevoInput}
-                        onChange={(e) => setMotivoRelevoInput(e.target.value)}
-                        placeholder="Motivo del relevo (opcional)"
-                        className="w-full rounded-xl border border-white/10 bg-stone-950 px-3 py-2 text-xs text-white"
-                      />
-                    </div>
-                  )}
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-stone-300">
-                    Nota de caja (opcional)
-                  </label>
-                  <input
-                    type="text"
-                    value={notaCobroInput}
-                    onChange={(e) => setNotaCobroInput(e.target.value)}
-                    placeholder="Ej. cliente frecuente, vuelve luego"
-                    className="w-full rounded-xl border border-white/10 bg-stone-950 px-3.5 py-2.5 text-sm text-white"
-                  />
-                </div>
-
-                <div className="pt-1">
-                  <button
-                    type="submit"
-                    disabled={isPending}
-                    className="w-full rounded-2xl bg-gradient-to-r from-amber-400 to-orange-500 py-3.5 text-sm font-black text-stone-950 shadow-lg shadow-orange-600/25 transition hover:brightness-110 disabled:opacity-50"
-                  >
-                    {isPending
-                      ? "Aplicando cobro..."
-                      : "🧾 Confirmar pago e imprimir recibo"}
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-        </div>
-      )}
+      <ModalCobroMesa
+        abierto={Boolean(mesaSeleccionada && pedidoModal && mesaCabezaModal)}
+        onCerrar={() => setMesaModalId(null)}
+        mesa={mesaSeleccionada}
+        mesaCabeza={mesaCabezaModal}
+        pedido={pedidoModal}
+        perfiles={perfiles}
+        usuarioActualId={usuarioActualId}
+        onCobroExitoso={cargarDatosCaja}
+        onNotificar={setMensaje}
+      />
     </div>
   );
 }

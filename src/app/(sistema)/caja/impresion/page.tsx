@@ -20,6 +20,7 @@ type ComandaDia = {
   pedidoId: string | null;
   mesaId: string | null;
   esLlevar: boolean;
+  esReserva?: boolean;
   destino: string;
   mesero: string;
   cobradoPor?: string | null;
@@ -75,6 +76,21 @@ function detectarSiEsLlevar(
   if (!mesaId) return true;
   const t = textoDestino.toLowerCase();
   return t.includes("llevar") || /\bll-\d+\b/i.test(textoDestino);
+}
+
+function detectarSiEsReserva(
+  textoDestino: string,
+  notas?: string | null,
+  items?: { nombre?: string; notas?: string | null }[],
+): boolean {
+  const combinado = [
+    textoDestino || "",
+    notas || "",
+    ...(items ?? []).map((i) => `${i.nombre || ""} ${i.notas || ""}`),
+  ]
+    .join(" ")
+    .toLowerCase();
+  return combinado.includes("reserva");
 }
 
 function claveVentanaEnvio(iso?: string | null): string {
@@ -275,10 +291,22 @@ export default function EstacionImpresionPage() {
             .includes("para llevar"),
         );
 
-        const esLlevar = p.origen === "llevar" || !p.mesa_id || tieneItemLlevar;
+        const esLlevar =
+          p.origen === "llevar" ||
+          (!p.mesa_id && p.origen !== "reserva") ||
+          tieneItemLlevar;
+        const esReserva = detectarSiEsReserva(
+          nombreMesa || p.cliente_nombre || "",
+          p.notas,
+          grp.items,
+        );
 
         let destino = "Mesa";
-        if (nombreMesa && tieneItemLlevar) {
+        if (esReserva && nombreMesa) {
+          destino = `RESERVA · ${nombreMesa}${p.cliente_nombre && p.cliente_nombre !== "Reserva" ? ` (${p.cliente_nombre})` : ""}`;
+        } else if (esReserva) {
+          destino = `RESERVA · ${p.cliente_nombre || "Para recoger"}`;
+        } else if (nombreMesa && tieneItemLlevar) {
           destino = `${nombreMesa} · Para llevar${p.cliente_nombre ? ` (${p.cliente_nombre})` : ""}`;
         } else if (esLlevar) {
           destino = p.cliente_nombre || "Para llevar";
@@ -296,6 +324,7 @@ export default function EstacionImpresionPage() {
           pedidoId: p.id,
           mesaId: p.mesa_id ?? null,
           esLlevar,
+          esReserva,
           destino,
           mesero,
           horaEnvio,
@@ -488,18 +517,24 @@ export default function EstacionImpresionPage() {
         let esReciboConRelevo = false;
 
         if (evento.tipo === "NUEVA_COMANDA") {
+          const itemsArr = Array.isArray(evento.items) ? evento.items : [];
           nuevaEntrada = {
             id: `rt-${ahoraMs}-${Math.random().toString(36).slice(2, 7)}`,
             pedidoId: evento.pedidoId ?? null,
             mesaId: evento.mesaId ?? null,
             esLlevar,
+            esReserva: detectarSiEsReserva(
+              evento.destino || "",
+              evento.entregaA || null,
+              itemsArr,
+            ),
             destino: evento.destino || "Comanda",
             mesero: evento.mesero || "Personal",
             horaEnvio:
               evento.horaEnvio || formatearHoraBolivia(new Date(ahoraMs)),
             createdAtMs: ahoraMs,
             tipo: "NUEVA_COMANDA",
-            items: Array.isArray(evento.items) ? evento.items : [],
+            items: itemsArr,
           };
         } else if (evento.tipo === "CAMBIO_COMANDA" && evento.itemQuitado) {
           nuevaEntrada = {
@@ -557,13 +592,14 @@ export default function EstacionImpresionPage() {
           ),
         );
 
-        // Solo omitimos auto-impresión cuando es un cobro con relevo; los demás imprimen automático
         if (activa && !esReciboConRelevo) {
           await ejecutarImpresionComanda(nuevaEntrada);
         }
 
         if (evento.tipo !== "RECIBO_COBRO") {
-          await cargarComandasHoyDesdeBD();
+          setTimeout(() => {
+            void cargarComandasHoyDesdeBD();
+          }, 400);
         }
       })
       .on(
@@ -609,8 +645,8 @@ export default function EstacionImpresionPage() {
             </h1>
             <p className="text-xs text-stone-400">
               {activa
-                ? "Activa en este equipo: imprime automáticamente al llegar comandas, recibos normales o anulaciones de hoy (los cobros con relevo quedan listos para reimprimir)."
-                : "Apagada: muestra todas las comandas y recibos de hoy en tiempo real y puedes imprimir cualquiera con su botón."}
+                ? "Activa en este equipo: imprime automáticamente al llegar comandas, reservas, recibos normales o anulaciones de hoy."
+                : "Apagada: muestra todas las comandas, reservas y recibos de hoy en tiempo real y puedes imprimir cualquiera con su botón."}
             </p>
           </div>
         </div>
@@ -649,8 +685,8 @@ export default function EstacionImpresionPage() {
               Aún no hay comandas ni recibos registrados hoy
             </p>
             <p className="mt-1 text-xs text-stone-500">
-              Cuando los meseros o caja manden comandas, cobren o anulen algo,
-              aparecerá aquí en orden.
+              Cuando los meseros o caja manden comandas, reservas, cobren o
+              anulen algo, aparecerá aquí en orden.
             </p>
           </div>
         ) : (
@@ -668,9 +704,11 @@ export default function EstacionImpresionPage() {
                       ? "border-rose-400/30 bg-rose-950/20"
                       : esRecibo
                         ? "border-emerald-400/35 bg-emerald-950/15"
-                        : cmd.esLlevar
-                          ? "border-amber-400/35 bg-amber-950/15"
-                          : "border-white/10 bg-stone-950/80"
+                        : cmd.esReserva
+                          ? "border-sky-400/35 bg-sky-950/20"
+                          : cmd.esLlevar
+                            ? "border-amber-400/35 bg-amber-950/15"
+                            : "border-white/10 bg-stone-950/80"
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-2.5">
@@ -681,14 +719,18 @@ export default function EstacionImpresionPage() {
                             ? "bg-rose-500/20 text-rose-200"
                             : esRecibo
                               ? "bg-sky-400/20 text-sky-200"
-                              : "bg-emerald-400/15 text-emerald-300"
+                              : cmd.esReserva
+                                ? "bg-sky-400/20 text-sky-200"
+                                : "bg-emerald-400/15 text-emerald-300"
                         }`}
                       >
                         {esCambio
                           ? "ANULACIÓN / CAMBIO"
                           : esRecibo
                             ? `RECIBO (${cmd.recibo?.metodo?.toUpperCase() || "PAGO"})`
-                            : "COMANDA"}
+                            : cmd.esReserva
+                              ? "📅 RESERVA"
+                              : "COMANDA"}
                       </span>
 
                       <span className="rounded-xl border border-amber-300/50 bg-amber-400/20 px-3 py-1 text-sm font-black uppercase tracking-wide text-amber-200">
@@ -697,7 +739,7 @@ export default function EstacionImpresionPage() {
                           : `👤 ${cmd.mesero}`}
                       </span>
 
-                      {cmd.esLlevar && (
+                      {cmd.esLlevar && !cmd.esReserva && (
                         <span className="rounded-lg border border-amber-400/40 bg-amber-400/20 px-2 py-0.5 text-[11px] font-black text-amber-200">
                           🛍️ PARA LLEVAR
                         </span>

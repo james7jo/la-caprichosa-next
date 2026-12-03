@@ -6,7 +6,10 @@ import { createClient } from "@/lib/supabase/client";
 import { obtenerInfoHoraBolivia } from "@/lib/hora-bolivia";
 import { registrarYcerrarSesionMesero } from "@/actions/operaciones.actions";
 import { marcarMesaLimpia } from "@/actions/ventas-mesas.actions";
-import { cobrarCuentaEnCaja } from "@/actions/caja.actions";
+import {
+  cobrarCuentaEnCaja,
+  type PartePagoMixtoInput,
+} from "@/actions/caja.actions";
 import {
   ModalSelectorMesa,
   type MesaSelectorItem,
@@ -89,7 +92,6 @@ export default function MeseroDashboardPage() {
   const [montoPagadoInput, setMontoPagadoInput] = useState("");
   const [mixtoEfectivoInput, setMixtoEfectivoInput] = useState("");
   const [mixtoQrInput, setMixtoQrInput] = useState("");
-  const [passwordCobradorInput, setPasswordCobradorInput] = useState("");
 
   const [modalSalir, setModalSalir] = useState<boolean>(false);
   const [motivo, setMotivo] = useState("");
@@ -284,7 +286,6 @@ export default function MeseroDashboardPage() {
     setMontoPagadoInput(totalBase > 0 ? totalBase.toFixed(2) : "");
     setMixtoEfectivoInput("");
     setMixtoQrInput("");
-    setPasswordCobradorInput("");
     setMesaCobro(mesa);
   }
 
@@ -309,7 +310,7 @@ export default function MeseroDashboardPage() {
     : null;
   const subtotalCobro = Number(pedidoCobro?.total || 0);
   const propinaCobroNum = Math.max(0, Number(propinaInput) || 0);
-  const totalCobroNum = subtotalCobro + propinaCobroNum;
+  const totalCobroNum = Number((subtotalCobro + propinaCobroNum).toFixed(2));
 
   const meserosOpciones: MeseroOpcion[] = perfiles.map((p) => ({
     id: p.id,
@@ -320,11 +321,11 @@ export default function MeseroDashboardPage() {
     e.preventDefault();
     if (!pedidoCobro || !mesaCobro || !userId) return;
 
-    const efNum = Math.max(0, Number(mixtoEfectivoInput) || 0);
-    const qrNum = Math.max(0, Number(mixtoQrInput) || 0);
+    const efNum = Number(Number(mixtoEfectivoInput || 0).toFixed(2));
+    const qrNum = Number(Number(mixtoQrInput || 0).toFixed(2));
     if (
       metodoPago === "mixto" &&
-      Math.abs(efNum + qrNum - totalCobroNum) > 0.009
+      (efNum + qrNum <= 0 || Math.abs(efNum + qrNum - totalCobroNum) > 0.009)
     ) {
       setAviso({
         tipo: "error",
@@ -334,14 +335,21 @@ export default function MeseroDashboardPage() {
     }
 
     const perfilActual = perfiles.find((p) => p.id === userId);
-    const duenoMesaId =
-      pedidoCobro.mesero_id || mesaCobro.mesero_actual_id || userId;
+    const partesMixtasEnvio: PartePagoMixtoInput[] = [];
+    if (metodoPago === "mixto") {
+      if (efNum > 0) {
+        partesMixtasEnvio.push({ metodo: "efectivo", monto: efNum });
+      }
+      if (qrNum > 0) {
+        partesMixtasEnvio.push({ metodo: "qr", monto: qrNum });
+      }
+    }
 
     startTransition(async () => {
-      const metodoEnvio = metodoPago === "mixto" ? "efectivo" : metodoPago;
       const res = await cobrarCuentaEnCaja({
         pedidoId: pedidoCobro.id,
-        metodo: metodoEnvio,
+        metodo: metodoPago,
+        partesMixtas: metodoPago === "mixto" ? partesMixtasEnvio : undefined,
         propina: propinaCobroNum,
         password: "",
         cobradorId: userId,
@@ -353,35 +361,6 @@ export default function MeseroDashboardPage() {
       if (res?.error) {
         setAviso({ tipo: "error", texto: res.error });
         return;
-      }
-
-      if (metodoPago === "mixto" && efNum > 0 && qrNum > 0) {
-        const supabase = createClient();
-        await supabase.from("cobros").delete().eq("pedido_id", pedidoCobro.id);
-        await supabase.from("cobros").insert([
-          {
-            pedido_id: pedidoCobro.id,
-            mesero_id: duenoMesaId,
-            registrado_por: userId,
-            metodo: "efectivo",
-            monto: efNum,
-            propina: propinaCobroNum,
-            validado_en_caja: true,
-            validado_por: userId,
-            validado_en: new Date().toISOString(),
-          },
-          {
-            pedido_id: pedidoCobro.id,
-            mesero_id: duenoMesaId,
-            registrado_por: userId,
-            metodo: "qr",
-            monto: qrNum,
-            propina: 0,
-            validado_en_caja: true,
-            validado_por: userId,
-            validado_en: new Date().toISOString(),
-          },
-        ]);
       }
 
       setMesaCobro(null);
@@ -397,19 +376,32 @@ export default function MeseroDashboardPage() {
   return (
     <div className="min-h-dvh bg-stone-950 text-stone-100">
       <header className="sticky top-0 z-30 border-b border-white/[0.07] bg-stone-950/90 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3 sm:px-6">
-          <div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 text-lg font-black text-stone-950">
-            {(stats.nombre || "M").trim().charAt(0).toUpperCase()}
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-amber-400 to-orange-500 text-lg font-black text-stone-950">
+              {(stats.nombre || "M").trim().charAt(0).toUpperCase()}
+            </div>
+            <div className="min-w-0 flex-1">
+              <h1 className="truncate text-base font-extrabold text-white sm:text-lg">
+                Hola, {stats.nombre} · Mesero y Cajero
+              </h1>
+              <p className="truncate text-[11px] text-stone-400 sm:text-xs">
+                <span className="tabular-nums">
+                  {stats.horaBo || "--:--:--"}
+                </span>{" "}
+                BO ·{" "}
+                {stats.fueraHorario ? "Fuera de horario" : "Horario activo"}
+              </p>
+            </div>
           </div>
-          <div className="min-w-0 flex-1">
-            <h1 className="truncate text-base font-extrabold text-white sm:text-lg">
-              Hola, {stats.nombre} · Mesero y Cajero
-            </h1>
-            <p className="truncate text-[11px] text-stone-400 sm:text-xs">
-              <span className="tabular-nums">{stats.horaBo || "--:--:--"}</span>{" "}
-              BO · {stats.fueraHorario ? "Fuera de horario" : "Horario activo"}
-            </p>
-          </div>
+
+          <button
+            type="button"
+            onClick={() => setModalSalir(true)}
+            className="shrink-0 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-bold text-rose-200 hover:bg-rose-500/20"
+          >
+            Salir
+          </button>
         </div>
       </header>
 

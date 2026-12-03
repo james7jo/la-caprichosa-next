@@ -16,6 +16,10 @@ import {
   type CajaPersonaItem,
   type ResumenGeneralCierre,
 } from "@/components/admin/ModalCierreJornada";
+import {
+  ModalAperturaCajaPersona,
+  type PersonalAperturaItem,
+} from "@/components/admin/ModalAperturaCajaPersona";
 
 type DiaSemana = {
   dia: string;
@@ -47,12 +51,6 @@ type InsumoKpi = {
   estado: string;
   hex: string;
   bajo: boolean;
-};
-
-type PersonalOperativo = {
-  id: string;
-  nombre: string;
-  rol: string;
 };
 
 const COOLDOWN_MS = 3 * 60 * 1000;
@@ -125,7 +123,7 @@ function Anillo({
 
 export default function AdminPage() {
   const [cargando, setCargando] = useState(true);
-  const [personal, setPersonal] = useState<PersonalOperativo[]>([]);
+  const [personal, setPersonal] = useState<PersonalAperturaItem[]>([]);
   const [cajasTurno, setCajasTurno] = useState<CajaPersonaItem[]>([]);
   const [montosPorPersona, setMontosPorPersona] = useState<
     Record<string, string>
@@ -233,31 +231,45 @@ export default function AdminPage() {
 
   const calcularResumenTurno = useCallback(
     async (
-      cajasReferencia: CajaPersonaItem[],
+      _cajasReferencia: CajaPersonaItem[],
       montoInicialBase: number,
     ): Promise<ResumenGeneralCierre> => {
       const supabase = createClient();
       const ahoraDate = new Date();
-      const desdeTurno =
-        cajasReferencia
-          .map((c) => c.abiertoEn)
-          .filter(Boolean)
-          .sort()[0] || inicioDia(fechaBo(ahoraDate));
-      const hastaTurno = finDia(fechaBo(ahoraDate));
+      const hoyStr = fechaBo(ahoraDate);
+      const desdeHoy = inicioDia(hoyStr);
+      const hastaHoy = finDia(hoyStr);
 
-      const [{ data: cobrosTurno }, { data: egresosTurno }] = await Promise.all(
-        [
-          supabase
-            .from("cobros")
-            .select("id, pedido_id, metodo, monto, created_at")
-            .gte("created_at", desdeTurno)
-            .lte("created_at", hastaTurno),
-          supabase
-            .from("egresos_caja")
-            .select("monto, created_at")
-            .gte("created_at", desdeTurno)
-            .lte("created_at", hastaTurno),
-        ],
+      const [
+        { data: cobrosTurno },
+        { data: egresosTurno },
+        { data: pedidosHoy },
+      ] = await Promise.all([
+        supabase
+          .from("cobros")
+          .select("id, pedido_id, metodo, monto, created_at")
+          .gte("created_at", desdeHoy)
+          .lte("created_at", hastaHoy),
+        supabase
+          .from("egresos_caja")
+          .select("monto, created_at")
+          .gte("created_at", desdeHoy)
+          .lte("created_at", hastaHoy),
+        supabase
+          .from("pedidos")
+          .select("id, estado, created_at")
+          .gte("created_at", desdeHoy)
+          .lte("created_at", hastaHoy),
+      ]);
+
+      const anulados = new Set(
+        (pedidosHoy ?? [])
+          .filter((p) => String(p.estado || "").toLowerCase() === "anulado")
+          .map((p) => String(p.id)),
+      );
+
+      const cobrosValidos = (cobrosTurno ?? []).filter(
+        (c) => !c.pedido_id || !anulados.has(String(c.pedido_id)),
       );
 
       let efectivoCobrado = 0;
@@ -265,7 +277,7 @@ export default function AdminPage() {
       let otrosCobrado = 0;
 
       const cobrosPorPedido = new Map<string, number>();
-      (cobrosTurno ?? []).forEach((c) => {
+      cobrosValidos.forEach((c) => {
         const monto = Number(c.monto || 0);
         const clase = claseMetodoPago(c.metodo);
         if (clase === "efectivo") efectivoCobrado += monto;
@@ -353,8 +365,7 @@ export default function AdminPage() {
     setAhoraMs(ahoraDate.getTime());
     const hoyStr = fechaBo(ahoraDate);
 
-    // 1. Personal operativo activo (meseros / cajeros distinto de admin)
-    let mapaPerfiles = new Map<string, PersonalOperativo>();
+    let mapaPerfiles = new Map<string, PersonalAperturaItem>();
     try {
       const { data: profs } = await supabase
         .from("profiles")
@@ -362,7 +373,7 @@ export default function AdminPage() {
         .eq("activo", true)
         .order("nombre", { ascending: true });
 
-      const listaOp: PersonalOperativo[] = (profs ?? [])
+      const listaOp: PersonalAperturaItem[] = (profs ?? [])
         .filter((p) => String(p.rol || "").toLowerCase() !== "admin")
         .map((p) => ({
           id: String(p.id),
@@ -376,7 +387,6 @@ export default function AdminPage() {
       setPersonal([]);
     }
 
-    // 2. Estado de cajas individuales / turno del día en cierres_caja
     try {
       const { data: cajasData } = await supabase
         .from("cierres_caja")
@@ -429,7 +439,6 @@ export default function AdminPage() {
       setCajasTurno([]);
     }
 
-    // 3. Mesas y pedidos actuales del día operativo en Bolivia
     const [{ data: mesasData }, { data: pedidosHoyData }] = await Promise.all([
       supabase.from("mesas").select("id, estado, habilitada"),
       supabase
@@ -497,7 +506,6 @@ export default function AdminPage() {
       },
     ]);
 
-    // 4. Cobros de los últimos 7 días en hora de Bolivia
     const hace7Dias = new Date(ahoraDate.getTime() - 6 * 86400000);
     const desdeSemana = inicioDia(fechaBo(hace7Dias));
 
@@ -533,7 +541,6 @@ export default function AdminPage() {
       })),
     );
 
-    // 5. Categorías reales desde detalle_pedidos de hoy
     const idsPedidosHoy = pedidosHoy.map((p) => String(p.id));
     let montoChurrasco = 0;
     let montoHamburguesa = 0;
@@ -588,7 +595,6 @@ export default function AdminPage() {
       },
     ]);
 
-    // 6. Stock / Inventario desde menu_items
     try {
       const { data: invData } = await supabase
         .from("menu_items")
@@ -650,18 +656,8 @@ export default function AdminPage() {
     setMostrandoAperturaModal(true);
   }
 
-  const todosMontosInicialesValidos = useMemo(() => {
-    if (personal.length === 0) return false;
-    return personal.every((p) => {
-      const val = (montosPorPersona[p.id] ?? "").trim();
-      if (val === "") return false;
-      const num = Number(val);
-      return !Number.isNaN(num) && num >= 0;
-    });
-  }, [personal, montosPorPersona]);
-
   async function handleConfirmarAperturaPorPersona() {
-    if (segundosRestantesBloqueo > 0 || !todosMontosInicialesValidos) return;
+    if (segundosRestantesBloqueo > 0) return;
 
     setProcesandoCaja(true);
     setAvisoCaja(null);
@@ -836,74 +832,17 @@ export default function AdminPage() {
         )}
 
         {/* Modal de apertura individual por persona */}
-        {mostrandoAperturaModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-            <div className="w-full max-w-lg space-y-4 rounded-3xl border border-white/10 bg-stone-900 p-6 shadow-2xl">
-              <div>
-                <h3 className="text-lg font-black text-white">
-                  Abrir caja por persona
-                </h3>
-                <p className="mt-0.5 text-xs text-stone-400">
-                  Asigna el monto inicial de cada mesero/cajero (puede ser 0, 2
-                  o más). Se guardará en su cierre individual.
-                </p>
-              </div>
-
-              <div className="max-h-72 space-y-2.5 overflow-y-auto pr-1">
-                {personal.map((persona) => (
-                  <div
-                    key={persona.id}
-                    className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-stone-950 p-3"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-bold text-white">
-                        {persona.nombre}
-                      </p>
-                      <p className="text-[11px] uppercase text-stone-400">
-                        {persona.rol}
-                      </p>
-                    </div>
-                    <label className="flex items-center gap-1.5 text-xs text-stone-300">
-                      <span>Bs</span>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.5"
-                        value={montosPorPersona[persona.id] ?? ""}
-                        onChange={(e) =>
-                          setMontosPorPersona((prev) => ({
-                            ...prev,
-                            [persona.id]: e.target.value,
-                          }))
-                        }
-                        placeholder="Ej. 0 o 2"
-                        className="w-24 rounded-xl border border-white/15 bg-stone-900 px-2.5 py-1.5 text-right text-sm font-bold text-white placeholder:font-normal placeholder:text-stone-500"
-                      />
-                    </label>
-                  </div>
-                ))}
-              </div>
-
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setMostrandoAperturaModal(false)}
-                  className="flex-1 rounded-xl border border-white/15 bg-stone-950 py-2.5 text-xs font-bold text-stone-300"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  disabled={procesandoCaja || !todosMontosInicialesValidos}
-                  onClick={() => void handleConfirmarAperturaPorPersona()}
-                  className="flex-1 rounded-xl bg-emerald-400 py-2.5 text-xs font-black text-stone-950 hover:bg-emerald-300 disabled:opacity-45"
-                >
-                  {procesandoCaja ? "Abriendo..." : "Confirmar apertura"}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+        <ModalAperturaCajaPersona
+          abierto={mostrandoAperturaModal}
+          personal={personal}
+          montosPorPersona={montosPorPersona}
+          onChangeMonto={(personaId, valor) =>
+            setMontosPorPersona((prev) => ({ ...prev, [personaId]: valor }))
+          }
+          procesando={procesandoCaja}
+          onCancelar={() => setMostrandoAperturaModal(false)}
+          onConfirmar={() => void handleConfirmarAperturaPorPersona()}
+        />
 
         {/* Modal externo de cierre por persona + cierre general */}
         <ModalCierreJornada
@@ -997,7 +936,6 @@ export default function AdminPage() {
                 throw new Error(resSesiones.error);
               }
 
-              // Dispara salida directa hacia /login en sesiones operativas activas
               const canalCierre = supabase.channel("cierre-general-sesiones");
               await canalCierre.send({
                 type: "broadcast",

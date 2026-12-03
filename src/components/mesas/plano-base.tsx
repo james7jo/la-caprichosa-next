@@ -13,7 +13,7 @@ export type MesaPlanoItem = {
   nombre?: string | null;
   zona: string;
   capacidad: number;
-  estado: "disponible" | "ocupada" | "sucia";
+  estado: "disponible" | "ocupada" | "sucia" | "reservada";
   habilitada: boolean;
   solo_fin_de_semana?: boolean;
   mesero_actual_id?: string | null;
@@ -119,8 +119,6 @@ const ZOOMS = [1, 1.5, 2, 3];
 const ESCALA_MAX_EDITOR = 1.25;
 const ESCALA_MAX_VISTA_MOVIL = 1.8;
 const ESCALA_MAX_VISTA = 1.3;
-// En celular las mesas nunca se ven más chicas que esto; si el plano es más
-// ancho que la pantalla, se desliza de lado (sube el número para verlas más grandes)
 const ESCALA_MIN_VISTA_MOVIL = 0.9;
 const MARGEN_EDITOR = 24;
 const RELLENO_VISTA = 14;
@@ -159,21 +157,24 @@ const MesaBoton = memo(function MesaBoton({
   onClick: (m: MesaPlanoItem) => void;
   arrastre: ManejadoresArrastre;
 }) {
+  const reservada = m.estado === "reservada";
   const esMia = m.estado === "ocupada" && m.mesero_actual_id === userId;
   const ordenYaTomada = m.estado === "ocupada" && m.mesero_actual_id !== userId;
   const sucia = m.estado === "sucia";
 
   const estilo = !m.habilitada
     ? "border-white/10 bg-stone-900/60 text-stone-500 opacity-55"
-    : sucia
-      ? "border-rose-500/50 bg-rose-950 text-rose-200"
-      : ordenYaTomada
-        ? "border-white/15 bg-stone-900 text-stone-400 opacity-70"
-        : esMia
-          ? "border-amber-400 bg-amber-950 text-white"
-          : grupo
-            ? "border-indigo-400 bg-indigo-950 text-indigo-100"
-            : "border-emerald-400/50 bg-stone-900 text-white";
+    : reservada
+      ? "border-sky-400 bg-sky-950 text-sky-100"
+      : sucia
+        ? "border-rose-500/50 bg-rose-950 text-rose-200"
+        : ordenYaTomada
+          ? "border-white/15 bg-stone-900 text-stone-400 opacity-70"
+          : esMia
+            ? "border-amber-400 bg-amber-950 text-white"
+            : grupo
+              ? "border-indigo-400 bg-indigo-950 text-indigo-100"
+              : "border-emerald-400/50 bg-stone-900 text-white";
 
   return (
     <button
@@ -211,17 +212,19 @@ const MesaBoton = memo(function MesaBoton({
       >
         {!m.habilitada
           ? "Off"
-          : sucia
-            ? "Sucia"
-            : ordenYaTomada
-              ? "Ocupada"
-              : esMia
-                ? "Tuya"
-                : grupo
-                  ? compacto
-                    ? grupo
-                    : `Unida ${grupo}`
-                  : "Libre"}
+          : reservada
+            ? "Reservada"
+            : sucia
+              ? "Sucia"
+              : ordenYaTomada
+                ? "Ocupada"
+                : esMia
+                  ? "Tuya"
+                  : grupo
+                    ? compacto
+                      ? grupo
+                      : `Unida ${grupo}`
+                    : "Libre"}
       </span>
     </button>
   );
@@ -356,9 +359,6 @@ export function PlanoBase({
     return () => ro.disconnect();
   }, []);
 
-  // Parte del lienzo que se muestra:
-  //  - editor: el lienzo completo (más un margen) para poder arrastrar a cualquier lado
-  //  - vista: solo el rectángulo que ocupan las mesas y objetos, para verlos más grandes
   const vista = useMemo(() => {
     if (modoEditor) {
       return {
@@ -423,7 +423,6 @@ export function PlanoBase({
   const escala = ajuste * ZOOMS[zi];
   const desborda = !modoEditor && ancho > 0 && vista.w * escala > ancho + 2;
 
-  // Si hay que deslizar, empezar con el plano centrado
   useEffect(() => {
     const el = cajaRef.current;
     if (!el || modoEditor || zi !== 0) return;

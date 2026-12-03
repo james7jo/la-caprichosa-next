@@ -6,10 +6,26 @@ import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { createClient } from "@/lib/supabase/client";
 
 const navPrincipal = [
-  { label: "Croquis y cobros", href: "/caja", icon: "🪑" },
+  {
+    label: "Croquis y cobros",
+    labelCorto: "Cobros",
+    href: "/caja",
+    icon: "🪑",
+  },
+  { label: "Reservas", href: "/caja/reservas-prueba", icon: "📅" },
   { label: "Ventas", href: "/caja/ventas", icon: "🧾" },
-  { label: "Para llevar", href: "/caja/llevar", icon: "🛍️" },
-  { label: "Estación de impresión", href: "/caja/impresion", icon: "🖨️" },
+  {
+    label: "Para llevar",
+    labelCorto: "Llevar",
+    href: "/caja/llevar",
+    icon: "🛍️",
+  },
+  {
+    label: "Estación de impresión",
+    labelCorto: "Impresión",
+    href: "/caja/impresion",
+    icon: "🖨️",
+  },
 ];
 
 function saludoHora(h: number) {
@@ -342,7 +358,7 @@ function CajaContenido({ children }: { children: ReactNode }) {
         <div className="mx-auto max-w-2xl rounded-3xl border border-white/10 bg-stone-900/95 shadow-2xl shadow-black/60 backdrop-blur-xl">
           <div
             ref={dockRef}
-            className="flex snap-x snap-proximity items-center gap-1.5 overflow-x-auto overscroll-x-contain px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            className="flex items-center justify-center gap-1 px-1.5 py-1.5"
           >
             {navPrincipal.map((item) => {
               const active = isActive(item.href);
@@ -355,7 +371,7 @@ function CajaContenido({ children }: { children: ReactNode }) {
                   onClick={() => {
                     if (!active) setRutaCargando(item.href);
                   }}
-                  className={`flex shrink-0 snap-center flex-col items-center justify-center gap-0.5 rounded-2xl px-3 py-1.5 transition active:scale-95 ${
+                  className={`flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-2xl px-1 py-1.5 transition active:scale-95 ${
                     active
                       ? "bg-gradient-to-r from-amber-400 to-orange-500 text-stone-950 shadow-lg shadow-orange-600/30"
                       : cargandoEste
@@ -365,13 +381,15 @@ function CajaContenido({ children }: { children: ReactNode }) {
                 >
                   <span className="text-base leading-none">{item.icon}</span>
                   <span
-                    className={`whitespace-nowrap text-[11px] leading-tight ${
+                    className={`w-full truncate text-center text-[10px] leading-tight ${
                       active || cargandoEste
                         ? "font-extrabold"
                         : "font-semibold"
                     }`}
                   >
-                    {cargandoEste ? "Abriendo..." : item.label}
+                    {cargandoEste
+                      ? "Abriendo..."
+                      : (item.labelCorto ?? item.label)}
                   </span>
                 </Link>
               );
