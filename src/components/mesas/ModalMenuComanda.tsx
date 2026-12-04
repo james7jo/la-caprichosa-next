@@ -95,10 +95,6 @@ const EMPTY_ITEMS: ItemPedidoComanda[] = [];
 const EMPTY_BORRADOR: Borrador = {};
 const CLAVE_VISTA = "comanda-vista";
 
-/**
- * Si tus fotos están en Supabase Storage (plan Pro) pon esto en true y se
- * pedirán miniaturas de 240 px en vez de la foto completa.
- */
 const MINIATURAS_SUPABASE = false;
 
 function urlMini(url: string, ancho: number) {
@@ -485,12 +481,20 @@ export function ModalMenuComanda({
         nombre: prod.nombre,
         cantidad: n,
         subtotal: Number(prod.precio_base || 0) * n,
+        nota: extraParaLlevarEnMesa ? "PARA LLEVAR" : null,
         prodId: id,
         nuevo: true,
       });
     }
     return [...guardadas, ...nuevas];
-  }, [itemsMostrados, borrador, porId, porNombre, enviados]);
+  }, [
+    itemsMostrados,
+    borrador,
+    porId,
+    porNombre,
+    enviados,
+    extraParaLlevarEnMesa,
+  ]);
 
   const totalProductos = lineas.reduce((s, l) => s + l.cantidad, 0);
   const unidadesBorrador = Object.values(borrador).reduce((s, n) => s + n, 0);
@@ -542,6 +546,7 @@ export function ModalMenuComanda({
 
   const ctx = useRef({
     esLlevar,
+    extraParaLlevarEnMesa,
     clave,
     mesaCabeza,
     pedidoActual,
@@ -552,6 +557,7 @@ export function ModalMenuComanda({
   });
   ctx.current = {
     esLlevar,
+    extraParaLlevarEnMesa,
     clave,
     mesaCabeza,
     pedidoActual,
@@ -611,6 +617,7 @@ export function ModalMenuComanda({
     setVerPedido(false);
     setConfirmarSalida(false);
     setClienteLlevar("");
+    setExtraParaLlevarEnMesa(false);
     setAviso(null);
   }, [mesaActiva?.id, esLlevar]);
 
@@ -646,6 +653,7 @@ export function ModalMenuComanda({
       });
     } else {
       setExtraParaLlevarEnMesa(false);
+      setClienteLlevar("");
       setMesaVinculadaId(mesaActiva?.id ?? "");
     }
   }, [abierto, esLlevar, mesaActiva?.id]);
@@ -692,6 +700,7 @@ export function ModalMenuComanda({
       }
     }
 
+    setComandaBloqueada(false);
     const k = clave;
     setBorradores((prev) => {
       const actual = prev[k] ?? {};
@@ -782,8 +791,13 @@ export function ModalMenuComanda({
     const claveEnvio = clave;
     const lote = Object.entries(borrador);
     const llevar = esLlevar;
+    const extraLlevar = !esLlevar && extraParaLlevarEnMesa;
     const mesaId = mesaCabeza?.id ?? null;
-    const cliente = clienteLlevar.trim() || null;
+    const cliente = quienRecibe || null;
+
+    const notaItemLlevarMesa = extraLlevar
+      ? `[PARA LLEVAR]${cliente ? ` Recibe: ${cliente}` : ""}`
+      : null;
 
     try {
       const guardados: Borrador = {};
@@ -799,7 +813,7 @@ export function ModalMenuComanda({
             menuItemId: prodId,
             cantidad: cant,
             personalizaciones: [],
-            notasItem: null,
+            notasItem: notaItemLlevarMesa,
             marcarOcupadaAlMandar: false,
           });
           if (res?.error) {
@@ -875,9 +889,14 @@ export function ModalMenuComanda({
         return;
       }
 
+      const mesaEtiqueta =
+        c.mesaCabeza?.nombre || `Mesa ${c.mesaCabeza?.numero ?? ""}`;
+
       const destino = llevar
-        ? cliente || "Para llevar"
-        : c.mesaCabeza?.nombre || `Mesa ${c.mesaCabeza?.numero ?? ""}`;
+        ? `[PARA LLEVAR] ${cliente || "Para llevar"}`
+        : extraLlevar
+          ? `[PARA LLEVAR] · ${mesaEtiqueta}${cliente ? ` · Recibe: ${cliente}` : ""}`
+          : mesaEtiqueta;
 
       let impresionOk = false;
       try {
@@ -889,11 +908,12 @@ export function ModalMenuComanda({
             mesaId: c.mesaCabeza?.id ?? null,
             mesero: c.nombreMeseroActual,
             destino,
+            esLlevar: llevar || extraLlevar,
             items: nuevos.map((it) => ({
               id: it.id,
               nombre: it.nombre_item,
               cantidad: it.cantidad,
-              notas: it.notas_item,
+              notas: it.notas_item || notaItemLlevarMesa,
             })),
           }),
         });
@@ -944,6 +964,10 @@ export function ModalMenuComanda({
       const hora = formatHoraBO(new Date(), true);
       setUltimoEnvioHora(hora);
       setComandaBloqueada(true);
+      if (extraLlevar) {
+        setExtraParaLlevarEnMesa(false);
+        setClienteLlevar("");
+      }
 
       const actualizadas: Record<string, number> = { ...cantidadesComandadas };
       for (const it of c.itemsMostrados) {
@@ -959,7 +983,7 @@ export function ModalMenuComanda({
       notificar(
         impresionOk ? "ok" : "alerta",
         impresionOk
-          ? `Comanda enviada ${hora} · ${unidades} ${unidades === 1 ? "producto" : "productos"} a cocina.`
+          ? `Comanda ${extraLlevar ? "PARA LLEVAR " : ""}enviada ${hora} · ${unidades} ${unidades === 1 ? "producto" : "productos"} a cocina.`
           : `Comanda enviada ${hora}. No se pudo imprimir: revisa /api/imprimir/cocina.`,
       );
     } finally {
@@ -1095,7 +1119,9 @@ export function ModalMenuComanda({
   const botonMandarTexto = mandando
     ? "Mandando…"
     : porMandar > 0
-      ? `📤 Mandar ${porMandar} ${porMandar === 1 ? "producto" : "productos"}`
+      ? extraParaLlevarEnMesa
+        ? `🛍️ Mandar ${porMandar} para llevar`
+        : `📤 Mandar ${porMandar} ${porMandar === 1 ? "producto" : "productos"}`
       : ultimoEnvioHora
         ? `✓ Enviada ${ultimoEnvioHora}`
         : "Añade productos";
@@ -1127,6 +1153,32 @@ export function ModalMenuComanda({
 
       {!esLlevar && mesaCabeza && (
         <div className="space-y-2 border-b border-white/[0.07] px-3 py-2 text-xs">
+          {extraParaLlevarEnMesa && (
+            <div className="space-y-1.5 rounded-xl border border-amber-400/40 bg-amber-400/10 p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-extrabold text-amber-200">
+                  🛍️ Extra para llevar en {etiquetaGrupo}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExtraParaLlevarEnMesa(false);
+                    setClienteLlevar("");
+                  }}
+                  className="text-[11px] font-bold text-stone-300 underline"
+                >
+                  Quitar modo
+                </button>
+              </div>
+              <input
+                value={clienteLlevar}
+                onChange={(e) => setClienteLlevar(e.target.value)}
+                placeholder="Quién recibe en la mesa (opcional)"
+                className="w-full rounded-lg border border-white/10 bg-stone-950 px-2.5 py-1.5 text-xs text-white placeholder:text-stone-500 focus:border-amber-400/60 focus:outline-none"
+              />
+            </div>
+          )}
+
           {pedidoActual && (
             <details className="rounded-xl border border-white/10 bg-stone-950/60 px-2.5 py-1.5">
               <summary className="cursor-pointer select-none font-bold text-amber-200">
@@ -1345,7 +1397,11 @@ export function ModalMenuComanda({
           type="button"
           disabled={mandarDeshabilitado}
           onClick={mandarComanda}
-          className="w-full rounded-2xl bg-emerald-400 py-3.5 text-sm font-black text-stone-950 shadow-lg shadow-emerald-500/20 transition active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-stone-700 disabled:text-stone-400 disabled:shadow-none"
+          className={`w-full rounded-2xl py-3.5 text-sm font-black text-stone-950 shadow-lg transition active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-stone-700 disabled:text-stone-400 disabled:shadow-none ${
+            extraParaLlevarEnMesa
+              ? "bg-amber-400 shadow-amber-500/20"
+              : "bg-emerald-400 shadow-emerald-500/20"
+          }`}
         >
           {botonMandarTexto}
         </button>
@@ -1359,7 +1415,7 @@ export function ModalMenuComanda({
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4">
       <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-stone-900 shadow-2xl sm:h-[92dvh] sm:max-w-6xl sm:rounded-3xl sm:border sm:border-white/10">
         {/* Cabecera */}
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-white/[0.07] px-3 py-2 sm:px-4">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] px-3 py-2 sm:px-4">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-amber-400/15 text-base font-black text-amber-300">
               {esLlevar ? "🛍️" : mesaCabeza?.numero}
@@ -1383,14 +1439,30 @@ export function ModalMenuComanda({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={pedirCerrar}
-            className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white/10 text-sm font-bold text-white active:scale-90"
-            aria-label="Cerrar"
-          >
-            ✕
-          </button>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+  {!esLlevar && mesaCabeza && (
+    <button
+      type="button"
+      onClick={() => setExtraParaLlevarEnMesa((prev) => !prev)}
+      className={`h-10 shrink-0 rounded-xl border px-2.5 text-xs font-extrabold transition active:scale-95 ${
+        extraParaLlevarEnMesa
+          ? "border-amber-300 bg-amber-400 text-stone-950"
+          : "border-amber-400/35 bg-amber-400/10 text-amber-200 hover:bg-amber-400/20"
+      }`}
+    >
+      {extraParaLlevarEnMesa ? "🛍️ Llevar: ON" : "🛍️ Para llevar"}
+    </button>
+  )}
+  <button
+    type="button"
+    onClick={pedirCerrar}
+    className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white/10 text-sm font-bold text-white active:scale-90"
+    aria-label="Cerrar"
+  >
+    ✕
+  </button>
+</div>
         </div>
 
         {/* Aviso flotante */}
@@ -1545,9 +1617,13 @@ export function ModalMenuComanda({
               type="button"
               disabled={mandarDeshabilitado}
               onClick={mandarComanda}
-              className="h-12 shrink-0 rounded-2xl bg-emerald-400 px-5 text-sm font-black text-stone-950 shadow-lg shadow-emerald-500/20 active:scale-[0.97] disabled:bg-stone-700 disabled:text-stone-400 disabled:shadow-none"
+              className={`h-12 shrink-0 rounded-2xl px-5 text-sm font-black text-stone-950 shadow-lg active:scale-[0.97] disabled:bg-stone-700 disabled:text-stone-400 disabled:shadow-none ${
+                extraParaLlevarEnMesa
+                  ? "bg-amber-400 shadow-amber-500/20"
+                  : "bg-emerald-400 shadow-emerald-500/20"
+              }`}
             >
-              {mandando ? "…" : "📤 Mandar"}
+              {mandando ? "…" : extraParaLlevarEnMesa ? "🛍️ Mandar" : "📤 Mandar"}
             </button>
           </div>
         )}
