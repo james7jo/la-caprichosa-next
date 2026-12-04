@@ -34,14 +34,23 @@ function getAdminSupabase() {
   );
 }
 
-async function resolverCobradorAutorizado(input: {
+async function verificarCredencialCobrador(input: {
+  password?: string;
   cobradorId?: string | null;
   usernameCobrador?: string | null;
+  requiereClave?: boolean;
 }) {
+  const password = String(input.password || "");
   const supabase = await createClient();
   const {
     data: { user: sesionUser },
   } = await supabase.auth.getUser();
+
+  if (!sesionUser && !password.trim()) {
+    return {
+      error: "Sesión no válida o contraseña faltante." as const,
+    };
+  }
 
   let dbAdmin: ReturnType<typeof getAdminSupabase> | null = null;
   try {
@@ -95,26 +104,9 @@ async function resolverCobradorAutorizado(input: {
     }
   }
 
-  if (!perfilObjetivo && sesionUser) {
-    const emailUser = sesionUser.email || "";
-    const prefijo = emailUser.endsWith(`@${DOMINIO_INTERNO}`)
-      ? limpiarUsername(emailUser.replace(`@${DOMINIO_INTERNO}`, ""))
-      : "";
-
-    if (prefijo) {
-      const { data } = await dbConsulta
-        .from("profiles")
-        .select("id, nombre, username, rol, activo")
-        .ilike("username", prefijo)
-        .maybeSingle();
-      perfilObjetivo = data;
-    }
-  }
-
   if (!perfilObjetivo) {
     return {
-      error:
-        "No se encontró el perfil del usuario que realiza el cobro." as const,
+      error: `No se encontró el perfil (${idObjetivo || "sin ID"}) en profiles.` as const,
     };
   }
 
@@ -127,6 +119,48 @@ async function resolverCobradorAutorizado(input: {
   const rol = String(perfilObjetivo.rol || "mesero");
   if (rol !== "admin" && rol !== "cajera" && rol !== "mesero") {
     return { error: "Rol no autorizado para cobrar." as const };
+  }
+
+  const esMismaSesion = Boolean(
+    sesionUser && String(sesionUser.id) === String(perfilObjetivo.id),
+  );
+  const debeValidarPassword =
+    Boolean(input.requiereClave) || !esMismaSesion || Boolean(password.trim());
+
+  if (debeValidarPassword) {
+    if (!password.trim()) {
+      return {
+        error:
+          "Ingresa tu contraseña para confirmar quién realiza el cobro." as const,
+      };
+    }
+
+    const usuarioLogin = limpiarUsername(
+      input.usernameCobrador || perfilObjetivo.username || "",
+    );
+    if (!usuarioLogin) {
+      return {
+        error:
+          "El perfil seleccionado no tiene username configurado para validar clave." as const,
+      };
+    }
+
+    const supabaseAuth = createSupabaseJsClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+      { auth: { autoRefreshToken: false, persistSession: false } },
+    );
+
+    const { error: loginErr } = await supabaseAuth.auth.signInWithPassword({
+      email: `${usuarioLogin}@${DOMINIO_INTERNO}`,
+      password: password.trim(),
+    });
+
+    if (loginErr) {
+      return {
+        error: "Contraseña incorrecta para el usuario seleccionado." as const,
+      };
+    }
   }
 
   return {
@@ -160,23 +194,19 @@ export async function cobrarCuentaEnCaja(input: {
   password?: string;
   cobradorId?: string | null;
   usernameCobrador?: string | null;
+  requiereClave?: boolean;
   asumeResponsabilidadRelevo?: boolean;
   motivoRelevo?: string | null;
 }) {
-  const supabase = await createClient();
-  const {
-    data: { user: sesionUser },
-  } = await supabase.auth.getUser();
+  const auth = await verificarCredencialCobrador({
+    password: input.password,
+    cobradorId: input.cobradorId,
+    usernameCobrador: input.usernameCobrador,
+    requiereClave: input.requiereClave,
+  });
+  if ("error" in auth) return { error: auth.error };
 
-  const dbLectura = (() => {
-    try {
-      return getAdminSupabase();
-    } catch {
-      return supabase;
-    }
-  })();
-
-  const { data: pedido, error: pedErr } = await dbLectura
+  const { data: pedido, error: pedErr } = await auth.db
     .from("pedidos")
     .select("id, mesa_id, mesero_id, total, estado, notas")
     .eq("id", input.pedidoId)
@@ -185,52 +215,16 @@ export async function cobrarCuentaEnCaja(input: {
   if (pedErr) {
     return { error: `Error consultando pedido: ${pedErr.message}` };
   }
-
   if (!pedido) {
     return { error: `Pedido no encontrado (${input.pedidoId}).` };
   }
-
   if (pedido.estado === "pagado") {
     return { error: "Este pedido ya fue cobrado." };
   }
 
-  const auth = await resolverCobradorAutorizado({
-    cobradorId: input.cobradorId,
-    usernameCobrador: input.usernameCobrador,
-  });
-  if ("error" in auth) return { error: auth.error };
-
-  const cobradorEfectivoId = auth.cobradorId || sesionUser?.id || "";
-  const esRelevo = Boolean(
-    pedido.mesero_id &&
-      cobradorEfectivoId &&
-      String(pedido.mesero_id) !== String(cobradorEfectivoId),
-  );
-
-  const montoPedido = Number(pedido.total || 0);
-  if (montoPedido <= 0) {
+  const monto = Number(pedido.total || 0);
+  if (monto <= 0) {
     return { error: "El pedido no tiene monto por cobrar." };
-  }
-
-  if (esRelevo && !input.asumeResponsabilidadRelevo) {
-    return {
-      error:
-        "Esta mesa fue atendida por otro usuario. Confirma que asumes el cobro de esta mesa.",
-    };
-  }
-
-  // Evita insertar cobros duplicados si ya existen registros para este pedido
-  const { data: cobrosExistentes, error: errExist } = await auth.db
-    .from("cobros")
-    .select("id")
-    .eq("pedido_id", pedido.id)
-    .limit(1);
-
-  if (errExist) {
-    return { error: `Error verificando cobros previos: ${errExist.message}` };
-  }
-  if (cobrosExistentes && cobrosExistentes.length > 0) {
-    return { error: "Este pedido ya tiene un cobro registrado." };
   }
 
   const partesValidas = (input.partesMixtas ?? [])
@@ -249,14 +243,26 @@ export async function cobrarCuentaEnCaja(input: {
         error: "Ingresa los montos del pago mixto antes de confirmar.",
       };
     }
-    if (Math.abs(sumaPartes - montoPedido) > 0.009) {
+    if (Math.abs(sumaPartes - monto) > 0.009) {
       return {
-        error: `El pago mixto (Bs ${sumaPartes.toFixed(2)}) debe coincidir con el total del pedido (Bs ${montoPedido.toFixed(2)}).`,
+        error: `El pago mixto (Bs ${sumaPartes.toFixed(2)}) debe coincidir con el total del pedido (Bs ${monto.toFixed(2)}).`,
       };
     }
   }
 
-  let nombreMeseroOriginal = "Responsable original";
+  const esRelevo = Boolean(
+    pedido.mesero_id &&
+      String(pedido.mesero_id) !== String(auth.cobradorId),
+  );
+
+  if (esRelevo && !input.asumeResponsabilidadRelevo) {
+    return {
+      error:
+        "Esta mesa pertenece a otro mesero. Confirma explícitamente que asumes la responsabilidad del cobro por relevo.",
+    };
+  }
+
+  let nombreMeseroOriginal = "Mesero original";
   if (pedido.mesero_id) {
     const { data: profOrig } = await auth.db
       .from("profiles")
@@ -266,11 +272,7 @@ export async function cobrarCuentaEnCaja(input: {
     if (profOrig?.nombre) nombreMeseroOriginal = profOrig.nombre;
   }
 
-  const propinaRaw = Number(input.propina);
-  const propinaLimpia =
-    Number.isFinite(propinaRaw) && propinaRaw > 0
-      ? Number(propinaRaw.toFixed(2))
-      : 0;
+  const propinaLimpia = Math.max(0, Number(input.propina) || 0);
   const ahoraIso = new Date().toISOString();
 
   if (input.metodo === "mixto") {
@@ -299,7 +301,7 @@ export async function cobrarCuentaEnCaja(input: {
       mesero_id: pedido.mesero_id ?? null,
       registrado_por: auth.cobradorId,
       metodo: input.metodo,
-      monto: montoPedido,
+      monto,
       propina: propinaLimpia,
       validado_en_caja: true,
       validado_por: auth.cobradorId,
@@ -327,7 +329,7 @@ export async function cobrarCuentaEnCaja(input: {
     : null;
   const notasCombinadas = [notasActuales, resumenMixto, marcaRelevo]
     .filter(Boolean)
-    .join(" · ");
+    .join(" | ");
 
   const { error: updPedErr } = await auth.db
     .from("pedidos")

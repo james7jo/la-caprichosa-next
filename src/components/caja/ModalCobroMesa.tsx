@@ -322,7 +322,6 @@ export function ModalCobroMesa({
         soloRemoto: forzarSinAutoImprimir,
       }).catch(() => null);
 
-      onCobroExitoso();
       onNotificar({
         tipo: "ok",
         texto: huboRelevoConfirmado
